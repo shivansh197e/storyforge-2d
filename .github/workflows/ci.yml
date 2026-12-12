@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  quality-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Sync dependencies
+        run: uv sync --extra dev
+
+      - name: Private hygiene check
+        run: uv run python scripts/check_private_hygiene.py
+
+      - name: Ruff lint
+        run: uv run ruff check src tests scripts
+
+      - name: MyPy type check
+        run: uv run mypy src
+
+      - name: Pytest
+        run: uv run pytest
