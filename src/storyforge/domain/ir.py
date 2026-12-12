@@ -1,12 +1,11 @@
+"""Domain IR models - frozen Pydantic v2 with strict validation."""
+
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-
-"""Domain IR models - frozen Pydantic v2 with strict validation."""
-
 
 VisemeCode = Literal["A", "B", "C", "D", "E", "F", "G", "H", "X"]
 
@@ -96,9 +95,10 @@ class EpisodeIR(BaseModel):
     audio_mix: AudioMixConfig = Field(default_factory=AudioMixConfig)
     acts: tuple[ActIR, ...] = Field(min_length=1)
 
-    def export_json_schema(self, output_path: Path) -> Path:
+    @classmethod
+    def export_json_schema(cls, output_path: Path) -> Path:
         """Write EpisodeIR JSON schema to output_path."""
         import json
-        schema = self.model_json_schema()
+        schema = cls.model_json_schema()
         output_path.write_text(json.dumps(schema, indent=2), encoding="utf-8")
         return output_path

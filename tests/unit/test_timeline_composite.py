@@ -88,6 +88,28 @@ class TestShotNode:
         )
         assert shot.shot_count() == 1
 
+    def test_collect_asset_ids_excludes_overlay_text(self) -> None:
+        dialogue = (
+            DialogueLineIR(speaker_id="sp1", text="Hello", pose_id="pose1"),
+        )
+        shot = ShotNode(
+            shot_id="s1",
+            layers=(
+                LayerNode(asset_id="bg1", duration_sec_value=5.0, layer_type="background"),
+            ),
+            dialogue=dialogue,
+            camera=CameraMotionIR(),
+            overlays=(
+                OverlayIR(overlay_type="thought_cloud", text="This is overlay text"),
+            ),
+            sfx_id="sfx1",
+        )
+        ids = shot.collect_asset_ids()
+        assert "bg1" in ids
+        assert "pose1" in ids
+        assert "sfx1" in ids
+        assert "This is overlay text" not in ids
+
 
 class TestSceneNode:
     """Tests for SceneNode composite."""

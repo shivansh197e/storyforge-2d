@@ -67,9 +67,6 @@ class ShotNode(TimelineNode):
             ids.update(layer.collect_asset_ids())
         for line in self.dialogue:
             ids.add(line.pose_id)
-        for overlay in self.overlays:
-            if overlay.text:
-                ids.add(overlay.text)
         if self.sfx_id:
             ids.add(self.sfx_id)
         return frozenset(ids)
