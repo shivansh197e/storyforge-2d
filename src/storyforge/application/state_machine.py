@@ -54,8 +54,7 @@ class EpisodeState(ABC):
 
     def _transition(self, context: EpisodeContext, new_state: EpisodeState) -> None:
         """Perform state transition and record history."""
-        context.state = new_state
-        context.history.append(new_state.name)
+        context._transition_to(new_state)
 
     def _raise_invalid(self, context: EpisodeContext, action: str) -> None:
         """Raise InvalidStateTransitionError with current state and action."""
@@ -96,7 +95,13 @@ class DraftState(EpisodeState):
         self._raise_invalid(context, "mark_mastered")
 
     def fail(self, context: EpisodeContext, reason: str) -> None:
-        context.failure_reason = reason
+        if not reason or not reason.strip():
+            raise InvalidStateTransitionError(
+                message="Failure reason cannot be empty",
+                provider="state_machine",
+                details={"from_state": self.name, "action": "fail"},
+            )
+        context.failure_reason = reason.strip()
         self._transition(context, FailedState())
 
     def retry_to_draft(self, context: EpisodeContext) -> None:
@@ -127,7 +132,13 @@ class ApprovedState(EpisodeState):
         self._raise_invalid(context, "mark_mastered")
 
     def fail(self, context: EpisodeContext, reason: str) -> None:
-        context.failure_reason = reason
+        if not reason or not reason.strip():
+            raise InvalidStateTransitionError(
+                message="Failure reason cannot be empty",
+                provider="state_machine",
+                details={"from_state": self.name, "action": "fail"},
+            )
+        context.failure_reason = reason.strip()
         self._transition(context, FailedState())
 
     def retry_to_draft(self, context: EpisodeContext) -> None:
@@ -157,7 +168,13 @@ class VoicedState(EpisodeState):
         self._raise_invalid(context, "mark_mastered")
 
     def fail(self, context: EpisodeContext, reason: str) -> None:
-        context.failure_reason = reason
+        if not reason or not reason.strip():
+            raise InvalidStateTransitionError(
+                message="Failure reason cannot be empty",
+                provider="state_machine",
+                details={"from_state": self.name, "action": "fail"},
+            )
+        context.failure_reason = reason.strip()
         self._transition(context, FailedState())
 
     def retry_to_draft(self, context: EpisodeContext) -> None:
@@ -187,7 +204,13 @@ class RenderedState(EpisodeState):
         self._transition(context, MasteredState())
 
     def fail(self, context: EpisodeContext, reason: str) -> None:
-        context.failure_reason = reason
+        if not reason or not reason.strip():
+            raise InvalidStateTransitionError(
+                message="Failure reason cannot be empty",
+                provider="state_machine",
+                details={"from_state": self.name, "action": "fail"},
+            )
+        context.failure_reason = reason.strip()
         self._transition(context, FailedState())
 
     def retry_to_draft(self, context: EpisodeContext) -> None:
@@ -260,10 +283,57 @@ class EpisodeContext:
 
     episode_id: str
     episode_ir: EpisodeIR | None = None
-    state: EpisodeState = field(default_factory=DraftState)
-    history: list[str] = field(default_factory=lambda: ["DRAFT"])
+    _state: EpisodeState = field(default_factory=DraftState)
+    _history: list[str] = field(default_factory=lambda: ["DRAFT"])
     approved_by: str | None = None
     failure_reason: str | None = None
+
+    @property
+    def state(self) -> EpisodeState:
+        """Current state (read-only)."""
+        return self._state
+
+    @property
+    def history(self) -> tuple[str, ...]:
+        """Immutable history of state names."""
+        return tuple(self._history)
+
+    def _transition_to(self, new_state: EpisodeState) -> None:
+        """Internal transition helper."""
+        self._state = new_state
+        self._history.append(new_state.name)
+
+    @classmethod
+    def rehydrate(
+        cls,
+        episode_id: str,
+        state_name: str,
+        episode_ir: EpisodeIR | None,
+        history: tuple[str, ...],
+        approved_by: str | None = None,
+        failure_reason: str | None = None,
+    ) -> EpisodeContext:
+        """Rehydrate EpisodeContext from persisted state (Memento pattern)."""
+        state_map = {
+            "DRAFT": DraftState(),
+            "APPROVED": ApprovedState(),
+            "VOICED": VoicedState(),
+            "RENDERED": RenderedState(),
+            "MASTERED": MasteredState(),
+            "FAILED": FailedState(),
+        }
+        state = state_map.get(state_name)
+        if state is None:
+            raise ValueError(f"Unknown state name: {state_name}")
+        ctx = cls(
+            episode_id=episode_id,
+            episode_ir=episode_ir,
+            _state=state,
+            _history=list(history),
+            approved_by=approved_by,
+            failure_reason=failure_reason,
+        )
+        return ctx
 
     def approve(self, approver: str) -> None:
         """Approve episode for voice synthesis."""
@@ -287,6 +357,12 @@ class EpisodeContext:
 
     def fail(self, reason: str) -> None:
         """Mark episode as failed with reason."""
+        if not reason or not reason.strip():
+            raise InvalidStateTransitionError(
+                message="Failure reason cannot be empty",
+                provider="state_machine",
+                details={"from_state": self.state.name, "action": "fail"},
+            )
         self.state.fail(self, reason)
 
     def retry_to_draft(self) -> None:

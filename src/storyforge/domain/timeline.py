@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from storyforge.domain.ir import (
+    AudioMixConfig,
     CameraMotionIR,
     DialogueLineIR,
     EpisodeIR,
@@ -127,6 +128,7 @@ class EpisodeNode(TimelineNode):
     width: int
     height: int
     acts: tuple[ActNode, ...]
+    audio_mix: AudioMixConfig = field(default_factory=AudioMixConfig)
 
     def duration_sec(self) -> float:
         return sum(act.duration_sec() for act in self.acts)
@@ -192,4 +194,5 @@ def build_timeline_from_ir(episode: EpisodeIR) -> EpisodeNode:
         width=episode.width,
         height=episode.height,
         acts=tuple(acts),
+        audio_mix=episode.audio_mix,
     )

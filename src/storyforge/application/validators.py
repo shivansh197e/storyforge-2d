@@ -162,6 +162,8 @@ class DurationBudgetValidator(IRValidator):
         max_duration_sec: float = 1200.0,
     ) -> None:
         super().__init__()
+        if not (0.0 <= min_duration_sec <= max_duration_sec):
+            raise ValueError("min_duration_sec must be >= 0.0 and <= max_duration_sec")
         self.min_duration_sec = min_duration_sec
         self.max_duration_sec = max_duration_sec
 
@@ -175,7 +177,7 @@ class DurationBudgetValidator(IRValidator):
         timeline = build_timeline_from_ir(episode)
         duration = timeline.duration_sec()
 
-        if duration < self.min_duration_sec or duration > self.max_duration_sec:
+        if not (self.min_duration_sec <= duration <= self.max_duration_sec):
             msg = (
                 f"Episode duration {duration:.1f}s outside allowed range "
                 f"[{self.min_duration_sec}, {self.max_duration_sec}]"
@@ -217,7 +219,7 @@ class SafeMarginsValidator(IRValidator):
         issues: list[ValidationIssue],
     ) -> None:
         base_loc = f"act.{act.act_number}.scene.{scene.scene_id}.shot.{shot.shot_id}.camera"
-        if shot.camera.pan_x < -0.5 or shot.camera.pan_x > 0.5:
+        if not (-0.5 <= shot.camera.pan_x <= 0.5):
             issues.append(ValidationIssue(
                 code="CAMERA_PAN_OUT_OF_BOUNDS",
                 message=(
@@ -227,7 +229,7 @@ class SafeMarginsValidator(IRValidator):
                 severity="error",
                 location=f"{base_loc}.pan_x",
             ))
-        if shot.camera.pan_y < -0.5 or shot.camera.pan_y > 0.5:
+        if not (-0.5 <= shot.camera.pan_y <= 0.5):
             issues.append(ValidationIssue(
                 code="CAMERA_PAN_OUT_OF_BOUNDS",
                 message=(

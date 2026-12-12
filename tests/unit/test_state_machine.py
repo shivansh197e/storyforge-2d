@@ -57,28 +57,28 @@ class TestStateMachineTransitions:
 
         # Initial state
         assert ctx.state.name == "DRAFT"
-        assert ctx.history == ["DRAFT"]
+        assert ctx.history == ("DRAFT",)
 
         # DRAFT -> APPROVED
         ctx.approve("alice")
         assert ctx.state.name == "APPROVED"
         assert ctx.approved_by == "alice"
-        assert ctx.history == ["DRAFT", "APPROVED"]
+        assert ctx.history == ("DRAFT", "APPROVED")
 
         # APPROVED -> VOICED
         ctx.mark_voiced()
         assert ctx.state.name == "VOICED"
-        assert ctx.history == ["DRAFT", "APPROVED", "VOICED"]
+        assert ctx.history == ("DRAFT", "APPROVED", "VOICED")
 
         # VOICED -> RENDERED
         ctx.mark_rendered()
         assert ctx.state.name == "RENDERED"
-        assert ctx.history == ["DRAFT", "APPROVED", "VOICED", "RENDERED"]
+        assert ctx.history == ("DRAFT", "APPROVED", "VOICED", "RENDERED")
 
         # RENDERED -> MASTERED
         ctx.mark_mastered()
         assert ctx.state.name == "MASTERED"
-        assert ctx.history == ["DRAFT", "APPROVED", "VOICED", "RENDERED", "MASTERED"]
+        assert ctx.history == ("DRAFT", "APPROVED", "VOICED", "RENDERED", "MASTERED")
 
     def test_reject_to_draft(self) -> None:
         """Test APPROVED -> DRAFT clears approved_by."""
@@ -88,7 +88,7 @@ class TestStateMachineTransitions:
 
         assert ctx.state.name == "DRAFT"
         assert ctx.approved_by is None
-        assert ctx.history == ["DRAFT", "APPROVED", "DRAFT"]
+        assert ctx.history == ("DRAFT", "APPROVED", "DRAFT")
 
     def test_fail_from_draft(self) -> None:
         """Test DRAFT -> FAILED."""
@@ -97,7 +97,7 @@ class TestStateMachineTransitions:
 
         assert ctx.state.name == "FAILED"
         assert ctx.failure_reason == "budget exceeded"
-        assert ctx.history == ["DRAFT", "FAILED"]
+        assert ctx.history == ("DRAFT", "FAILED")
 
     def test_fail_from_approved(self) -> None:
         """Test APPROVED -> FAILED."""
@@ -139,7 +139,7 @@ class TestStateMachineTransitions:
         assert ctx.state.name == "DRAFT"
         assert ctx.failure_reason is None
         assert ctx.approved_by is None
-        assert ctx.history == ["DRAFT", "APPROVED", "FAILED", "DRAFT"]
+        assert ctx.history == ("DRAFT", "APPROVED", "FAILED", "DRAFT")
 
 
 class TestStateMachineInvalidTransitions:
@@ -259,7 +259,7 @@ class TestStateMachineHistory:
         ctx.mark_rendered()
         ctx.mark_mastered()
 
-        assert ctx.history == [
+        assert ctx.history == (
             "DRAFT",
             "APPROVED",
             "DRAFT",
@@ -267,9 +267,9 @@ class TestStateMachineHistory:
             "VOICED",
             "RENDERED",
             "MASTERED",
-        ]
+        )
 
     def test_initial_history_is_draft(self) -> None:
         """Initial history should contain only DRAFT."""
         ctx = EpisodeContext(episode_id="ep1", episode_ir=_minimal_episode_ir())
-        assert ctx.history == ["DRAFT"]
+        assert ctx.history == ("DRAFT",)

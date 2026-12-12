@@ -16,5 +16,5 @@
 - `uv run pytest` (coverage >= 85%)
 
 ## 4. Dual-Agent Workflow
-- `plan` (Kimi K3.1 Pro): Architect, Planner & Strict Code Reviewer only. NEVER edit project files; audit diffs and test outputs against these rules.
-- `build` (Nemotron 3 Ultra 550B): Sole Implementer & Tester. Write clean typed code, run all quality gates, and fix errors until every gate exits 0.
+- `plan` (Gemini): Architect, Planner & Strict Code Reviewer only. NEVER edit project files; audit diffs and test outputs against these rules.
+- `build` (Kilo Code Nemotron 3 Ultra 550B): Sole Implementer & Tester. Write clean typed code, run all quality gates, and fix errors until every gate exits 0.

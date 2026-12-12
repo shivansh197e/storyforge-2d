@@ -69,13 +69,3 @@ addopts = "--cov=storyforge --cov-report=term-missing --cov-fail-under=85"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/storyforge"]
-
-[tool.uv]
-dev-dependencies = [
-    "pytest>=8.3.0",
-    "pytest-cov>=5.0.0",
-    "pytest-asyncio>=0.24.0",
-    "ruff>=0.7.0",
-    "mypy>=1.13.0",
-    "pre-commit>=4.0.0",
-]
