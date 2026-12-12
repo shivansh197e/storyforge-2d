@@ -33,11 +33,9 @@ def is_private_path(file_path: str) -> bool:
 
 def has_user_paths(content: str) -> list[str]:
     violations = []
-    windows_user_path = r"C:\\Users\\"
-    mac_user_path = r"/Users/"
-    if windows_user_path in content:
+    if re.search(r"C:\\Users\\", content, re.IGNORECASE):
         violations.append("Windows user path found")
-    if mac_user_path in content:
+    if re.search(r"/Users/[A-Za-z0-9._-]+/", content):
         violations.append("Mac user path found")
     return violations
 

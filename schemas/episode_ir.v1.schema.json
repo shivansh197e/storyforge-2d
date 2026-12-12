@@ -1,0 +1,350 @@
+{
+  "$defs": {
+    "ActIR": {
+      "additionalProperties": false,
+      "description": "An act containing multiple scenes.",
+      "properties": {
+        "act_number": {
+          "maximum": 4,
+          "minimum": 1,
+          "title": "Act Number",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "scenes": {
+          "items": {
+            "$ref": "#/$defs/SceneIR"
+          },
+          "minItems": 1,
+          "title": "Scenes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "act_number",
+        "title",
+        "scenes"
+      ],
+      "title": "ActIR",
+      "type": "object"
+    },
+    "AudioMixConfig": {
+      "additionalProperties": false,
+      "description": "Audio mixing configuration with loudness standards.",
+      "properties": {
+        "target_lufs": {
+          "default": -14.0,
+          "maximum": -12.0,
+          "minimum": -18.0,
+          "title": "Target Lufs",
+          "type": "number"
+        },
+        "true_peak_dbtp": {
+          "default": -1.0,
+          "maximum": -1.0,
+          "title": "True Peak Dbtp",
+          "type": "number"
+        },
+        "bgm_duck_db": {
+          "default": -24.0,
+          "maximum": -15.0,
+          "minimum": -35.0,
+          "title": "Bgm Duck Db",
+          "type": "number"
+        }
+      },
+      "title": "AudioMixConfig",
+      "type": "object"
+    },
+    "CameraMotionIR": {
+      "additionalProperties": false,
+      "description": "Camera motion parameters for a shot.",
+      "properties": {
+        "pan_x": {
+          "default": 0.0,
+          "title": "Pan X",
+          "type": "number"
+        },
+        "pan_y": {
+          "default": 0.0,
+          "title": "Pan Y",
+          "type": "number"
+        },
+        "zoom_start": {
+          "default": 1.0,
+          "maximum": 3.0,
+          "minimum": 0.5,
+          "title": "Zoom Start",
+          "type": "number"
+        },
+        "zoom_end": {
+          "default": 1.0,
+          "maximum": 3.0,
+          "minimum": 0.5,
+          "title": "Zoom End",
+          "type": "number"
+        }
+      },
+      "title": "CameraMotionIR",
+      "type": "object"
+    },
+    "DialogueLineIR": {
+      "additionalProperties": false,
+      "description": "Single dialogue line within a shot.",
+      "properties": {
+        "speaker_id": {
+          "title": "Speaker Id",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "emotion": {
+          "default": "neutral",
+          "title": "Emotion",
+          "type": "string"
+        },
+        "pose_id": {
+          "title": "Pose Id",
+          "type": "string"
+        },
+        "expression_id": {
+          "default": "neutral",
+          "title": "Expression Id",
+          "type": "string"
+        },
+        "viseme_override": {
+          "anyOf": [
+            {
+              "enum": [
+                "A",
+                "B",
+                "C",
+                "D",
+                "E",
+                "F",
+                "G",
+                "H",
+                "X"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Viseme Override"
+        }
+      },
+      "required": [
+        "speaker_id",
+        "text",
+        "pose_id"
+      ],
+      "title": "DialogueLineIR",
+      "type": "object"
+    },
+    "OverlayIR": {
+      "additionalProperties": false,
+      "description": "Overlay effect for a shot.",
+      "properties": {
+        "overlay_type": {
+          "enum": [
+            "whatsapp_bubble",
+            "thought_cloud",
+            "flashback",
+            "rain",
+            "sunset",
+            "none"
+          ],
+          "title": "Overlay Type",
+          "type": "string"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "opacity": {
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Opacity",
+          "type": "number"
+        }
+      },
+      "required": [
+        "overlay_type"
+      ],
+      "title": "OverlayIR",
+      "type": "object"
+    },
+    "SceneIR": {
+      "additionalProperties": false,
+      "description": "A scene containing multiple shots.",
+      "properties": {
+        "scene_id": {
+          "title": "Scene Id",
+          "type": "string"
+        },
+        "shots": {
+          "items": {
+            "$ref": "#/$defs/ShotIR"
+          },
+          "minItems": 1,
+          "title": "Shots",
+          "type": "array"
+        },
+        "bgm_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bgm Id"
+        }
+      },
+      "required": [
+        "scene_id",
+        "shots"
+      ],
+      "title": "SceneIR",
+      "type": "object"
+    },
+    "ShotIR": {
+      "additionalProperties": false,
+      "description": "A single shot within a scene.",
+      "properties": {
+        "shot_id": {
+          "title": "Shot Id",
+          "type": "string"
+        },
+        "duration_sec": {
+          "maximum": 45.0,
+          "minimum": 0.5,
+          "title": "Duration Sec",
+          "type": "number"
+        },
+        "background_id": {
+          "title": "Background Id",
+          "type": "string"
+        },
+        "dialogue": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DialogueLineIR"
+          },
+          "title": "Dialogue",
+          "type": "array"
+        },
+        "camera": {
+          "$ref": "#/$defs/CameraMotionIR"
+        },
+        "overlays": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/OverlayIR"
+          },
+          "title": "Overlays",
+          "type": "array"
+        },
+        "sfx_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sfx Id"
+        }
+      },
+      "required": [
+        "shot_id",
+        "duration_sec",
+        "background_id"
+      ],
+      "title": "ShotIR",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Complete episode IR with all acts and metadata.",
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "episode_id": {
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    },
+    "style_pack_id": {
+      "title": "Style Pack Id",
+      "type": "string"
+    },
+    "fps": {
+      "default": 24,
+      "enum": [
+        24,
+        30
+      ],
+      "title": "Fps",
+      "type": "integer"
+    },
+    "width": {
+      "default": 1920,
+      "title": "Width",
+      "type": "integer"
+    },
+    "height": {
+      "default": 1080,
+      "title": "Height",
+      "type": "integer"
+    },
+    "audio_mix": {
+      "$ref": "#/$defs/AudioMixConfig"
+    },
+    "acts": {
+      "items": {
+        "$ref": "#/$defs/ActIR"
+      },
+      "minItems": 1,
+      "title": "Acts",
+      "type": "array"
+    }
+  },
+  "required": [
+    "episode_id",
+    "title",
+    "style_pack_id",
+    "acts"
+  ],
+  "title": "EpisodeIR",
+  "type": "object"
+}
