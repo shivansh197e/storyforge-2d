@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from storyforge.application.state_machine import EpisodeContext
@@ -73,7 +74,7 @@ class SQLiteCheckpointCaretaker:
             history=context.history,
             approved_by=context.approved_by,
             failure_reason=context.failure_reason,
-            updated_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+            updated_at=datetime.now(UTC).isoformat(),
         )
 
         self._conn.execute(

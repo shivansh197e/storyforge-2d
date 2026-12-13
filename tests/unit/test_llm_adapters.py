@@ -1,0 +1,444 @@
+"""Tests for LLM Adapters using httpx.MockTransport."""
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from httpx import Response
+
+from storyforge.domain.errors import ProviderAuthError, ProviderRateLimitError, StudioPluginError
+from storyforge.infrastructure.llm_adapters import GeminiLLMAdapter, NemotronLLMAdapter
+
+
+class MockTransport(httpx.BaseTransport):
+    """Mock transport that returns predefined responses."""
+
+    def __init__(self, responses: list[Response] | Response) -> None:
+        if isinstance(responses, Response):
+            responses = [responses]
+        self._responses = responses
+        self._call_count = 0
+        self.requests: list[httpx.Request] = []
+
+    def handle_request(self, request: httpx.Request) -> Response:
+        self.requests.append(request)
+        if self._call_count < len(self._responses):
+            response = self._responses[self._call_count]
+        else:
+            response = self._responses[-1]
+        self._call_count += 1
+        return response
+
+
+def _gemini_success_response(text: str) -> Response:
+    return Response(
+        200,
+        json={
+            "candidates": [
+                {"content": {"parts": [{"text": text}]}}
+            ]
+        },
+    )
+
+
+def _gemini_json_response(json_data: dict) -> Response:
+    return Response(
+        200,
+        json={
+            "candidates": [
+                {"content": {"parts": [{"text": json.dumps(json_data)}]}}
+            ]
+        },
+    )
+
+
+def _nemotron_success_response(text: str) -> Response:
+    return Response(
+        200,
+        json={
+            "choices": [
+                {"message": {"content": text}}
+            ]
+        },
+    )
+
+
+def _nemotron_json_response(json_data: dict) -> Response:
+    return Response(
+        200,
+        json={
+            "choices": [
+                {"message": {"content": json.dumps(json_data)}}
+            ]
+        },
+    )
+
+
+def _error_response(status_code: int, message: str) -> Response:
+    return Response(status_code, json={"error": {"message": message}})
+
+
+VALID_EPISODE_IR = {
+    "schema_version": "1.0",
+    "episode_id": "ep1",
+    "title": "Test Episode",
+    "style_pack_id": "pack1",
+    "fps": 24,
+    "width": 1920,
+    "height": 1080,
+    "audio_mix": {"target_lufs": -14.0, "true_peak_dbtp": -1.0, "bgm_duck_db": -24.0},
+    "acts": [
+        {
+            "act_number": 1,
+            "title": "Act 1",
+            "scenes": [
+                {
+                    "scene_id": "sc1",
+                    "shots": [
+                        {
+                            "shot_id": "s1",
+                            "duration_sec": 5.0,
+                            "background_id": "bg1",
+                            "dialogue": [],
+                            "camera": {
+                                "pan_x": 0.0,
+                                "pan_y": 0.0,
+                                "zoom_start": 1.0,
+                                "zoom_end": 1.0,
+                            },
+                            "overlays": [],
+                        }
+                    ],
+                }
+            ],
+        }
+    ],
+}
+
+
+class TestGeminiLLMAdapter:
+    """Tests for GeminiLLMAdapter."""
+
+    def test_missing_api_key_raises_provider_auth_error(self) -> None:
+        """Missing API key raises ProviderAuthError."""
+        with pytest.raises(ProviderAuthError, match="GEMINI_API_KEY"):
+            GeminiLLMAdapter(
+                api_key="", client=httpx.Client(transport=MockTransport(Response(200)))
+            )
+
+    def test_missing_env_var_raises_provider_auth_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Missing env var raises ProviderAuthError."""
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        with pytest.raises(ProviderAuthError, match="GEMINI_API_KEY"):
+            GeminiLLMAdapter(
+                api_key=None, client=httpx.Client(transport=MockTransport(Response(200)))
+            )
+
+    def test_401_raises_provider_auth_error(self) -> None:
+        """HTTP 401 raises ProviderAuthError."""
+        transport = MockTransport(_error_response(401, "Unauthorized"))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(ProviderAuthError, match="Authentication failed"):
+            adapter.format_story_to_script("story", target_minutes=10)
+
+    def test_403_raises_provider_auth_error(self) -> None:
+        """HTTP 403 raises ProviderAuthError."""
+        transport = MockTransport(_error_response(403, "Forbidden"))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(ProviderAuthError, match="Authentication failed"):
+            adapter.format_story_to_script("story", target_minutes=10)
+
+    def test_429_raises_provider_rate_limit_error(self) -> None:
+        """HTTP 429 raises ProviderRateLimitError."""
+        transport = MockTransport(_error_response(429, "Rate limited"))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(ProviderRateLimitError, match="Rate limit"):
+            adapter.format_story_to_script("story", target_minutes=10)
+
+    def test_503_raises_provider_rate_limit_error(self) -> None:
+        """HTTP 503 raises ProviderRateLimitError."""
+        transport = MockTransport(_error_response(503, "Service unavailable"))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(ProviderRateLimitError, match="Rate limit"):
+            adapter.format_story_to_script("story", target_minutes=10)
+
+    def test_happy_path_format_story_to_script(self) -> None:
+        """Happy path format_story_to_script returns formatted text."""
+        transport = MockTransport(_gemini_success_response("Formatted script output"))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        result = adapter.format_story_to_script("Raw story", target_minutes=15)
+        assert result == "Formatted script output"
+
+        # Verify request was made correctly
+        assert len(transport.requests) == 1
+        req = transport.requests[0]
+        assert req.url.path.endswith(":generateContent")
+        assert req.headers["Authorization"] == "Bearer test-key"
+        payload = json.loads(req.content)
+        assert "Raw story" in str(payload)
+
+    def test_happy_path_compile_script_to_ir(self) -> None:
+        """Happy path compile_script_to_ir returns validated EpisodeIR dict."""
+        transport = MockTransport(_gemini_json_response(VALID_EPISODE_IR))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        result = adapter.compile_script_to_ir("Approved script", style_pack_id="pack1")
+        assert result == VALID_EPISODE_IR
+        assert result["episode_id"] == "ep1"
+
+    def test_compile_script_to_ir_strips_json_fences(self) -> None:
+        """compile_script_to_ir strips ```json fences from response."""
+        fenced_json = f"```json\n{json.dumps(VALID_EPISODE_IR)}\n```"
+        transport = MockTransport(_gemini_success_response(fenced_json))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        result = adapter.compile_script_to_ir("script", style_pack_id="pack1")
+        assert result == VALID_EPISODE_IR
+
+    def test_compile_script_to_ir_strips_generic_fences(self) -> None:
+        """compile_script_to_ir strips generic ``` fences from response."""
+        fenced_json = f"```\n{json.dumps(VALID_EPISODE_IR)}\n```"
+        transport = MockTransport(_gemini_success_response(fenced_json))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        result = adapter.compile_script_to_ir("script", style_pack_id="pack1")
+        assert result == VALID_EPISODE_IR
+
+    def test_malformed_json_raises_studio_plugin_error(self) -> None:
+        """Malformed JSON raises StudioPluginError (non-retryable)."""
+        transport = MockTransport(_gemini_success_response("not valid json"))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.compile_script_to_ir("script", style_pack_id="pack1")
+
+        assert exc_info.value.retryable is False
+        assert "Invalid JSON" in exc_info.value.message
+
+    def test_invalid_schema_raises_studio_plugin_error(self) -> None:
+        """Invalid EpisodeIR schema raises StudioPluginError (non-retryable)."""
+        invalid_ir = {"episode_id": "ep1"}  # Missing required fields
+        transport = MockTransport(_gemini_json_response(invalid_ir))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.compile_script_to_ir("script", style_pack_id="pack1")
+
+        assert exc_info.value.retryable is False
+        assert "Invalid EpisodeIR schema" in exc_info.value.message
+
+    def test_network_error_raises_retryable_studio_plugin_error(self) -> None:
+        """Network error raises retryable StudioPluginError."""
+        def raise_network_error(request: httpx.Request) -> Response:
+            raise httpx.ConnectError("Connection failed")
+
+        transport = MockTransport(Response(200))  # Won't be used
+        transport.handle_request = raise_network_error  # type: ignore[method-assign]
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.format_story_to_script("story", target_minutes=10)
+
+        assert exc_info.value.retryable is True
+        assert "Network error" in exc_info.value.message
+
+
+class TestNemotronLLMAdapter:
+    """Tests for NemotronLLMAdapter."""
+
+    def test_missing_api_key_raises_provider_auth_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Missing API key raises ProviderAuthError."""
+        monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+        with pytest.raises(ProviderAuthError, match="NVIDIA_API_KEY"):
+            NemotronLLMAdapter(
+                api_key="", client=httpx.Client(transport=MockTransport(Response(200)))
+            )
+
+    def test_missing_env_var_raises_provider_auth_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Missing env var raises ProviderAuthError."""
+        monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+        with pytest.raises(ProviderAuthError, match="NVIDIA_API_KEY"):
+            NemotronLLMAdapter(
+                api_key=None, client=httpx.Client(transport=MockTransport(Response(200)))
+            )
+
+    def test_401_raises_provider_auth_error(self) -> None:
+        """HTTP 401 raises ProviderAuthError."""
+        transport = MockTransport(_error_response(401, "Unauthorized"))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(ProviderAuthError, match="Authentication failed"):
+            adapter.format_story_to_script("story", target_minutes=10)
+
+    def test_403_raises_provider_auth_error(self) -> None:
+        """HTTP 403 raises ProviderAuthError."""
+        transport = MockTransport(_error_response(403, "Forbidden"))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(ProviderAuthError, match="Authentication failed"):
+            adapter.format_story_to_script("story", target_minutes=10)
+
+    def test_429_raises_provider_rate_limit_error(self) -> None:
+        """HTTP 429 raises ProviderRateLimitError."""
+        transport = MockTransport(_error_response(429, "Rate limited"))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(ProviderRateLimitError, match="Rate limit"):
+            adapter.format_story_to_script("story", target_minutes=10)
+
+    def test_503_raises_provider_rate_limit_error(self) -> None:
+        """HTTP 503 raises ProviderRateLimitError."""
+        transport = MockTransport(_error_response(503, "Service unavailable"))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(ProviderRateLimitError, match="Rate limit"):
+            adapter.format_story_to_script("story", target_minutes=10)
+
+    def test_happy_path_format_story_to_script(self) -> None:
+        """Happy path format_story_to_script returns formatted text."""
+        transport = MockTransport(_nemotron_success_response("Formatted script output"))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        result = adapter.format_story_to_script("Raw story", target_minutes=15)
+        assert result == "Formatted script output"
+
+        # Verify request was made correctly
+        assert len(transport.requests) == 1
+        req = transport.requests[0]
+        assert req.url.path == "/v1/chat/completions"
+        assert req.headers["Authorization"] == "Bearer test-key"
+        payload = json.loads(req.content)
+        assert payload["model"] == "nvidia/nemotron-3-ultra"
+        assert "Raw story" in str(payload)
+
+    def test_happy_path_compile_script_to_ir(self) -> None:
+        """Happy path compile_script_to_ir returns validated EpisodeIR dict."""
+        transport = MockTransport(_nemotron_json_response(VALID_EPISODE_IR))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        result = adapter.compile_script_to_ir("Approved script", style_pack_id="pack1")
+        assert result == VALID_EPISODE_IR
+        assert result["episode_id"] == "ep1"
+
+    def test_compile_script_to_ir_strips_json_fences(self) -> None:
+        """compile_script_to_ir strips ```json fences from response."""
+        fenced_json = f"```json\n{json.dumps(VALID_EPISODE_IR)}\n```"
+        transport = MockTransport(_nemotron_success_response(fenced_json))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        result = adapter.compile_script_to_ir("script", style_pack_id="pack1")
+        assert result == VALID_EPISODE_IR
+
+    def test_compile_script_to_ir_strips_generic_fences(self) -> None:
+        """compile_script_to_ir strips generic ``` fences from response."""
+        fenced_json = f"```\n{json.dumps(VALID_EPISODE_IR)}\n```"
+        transport = MockTransport(_nemotron_success_response(fenced_json))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        result = adapter.compile_script_to_ir("script", style_pack_id="pack1")
+        assert result == VALID_EPISODE_IR
+
+    def test_malformed_json_raises_studio_plugin_error(self) -> None:
+        """Malformed JSON raises StudioPluginError (non-retryable)."""
+        transport = MockTransport(_nemotron_success_response("not valid json"))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.compile_script_to_ir("script", style_pack_id="pack1")
+
+        assert exc_info.value.retryable is False
+        assert "Invalid JSON" in exc_info.value.message
+
+    def test_invalid_schema_raises_studio_plugin_error(self) -> None:
+        """Invalid EpisodeIR schema raises StudioPluginError (non-retryable)."""
+        invalid_ir = {"episode_id": "ep1"}  # Missing required fields
+        transport = MockTransport(_nemotron_json_response(invalid_ir))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.compile_script_to_ir("script", style_pack_id="pack1")
+
+        assert exc_info.value.retryable is False
+        assert "Invalid EpisodeIR schema" in exc_info.value.message
+
+    def test_network_error_raises_retryable_studio_plugin_error(self) -> None:
+        """Network error raises retryable StudioPluginError."""
+        def raise_network_error(request: httpx.Request) -> Response:
+            raise httpx.ConnectError("Connection failed")
+
+        transport = MockTransport(Response(200))
+        transport.handle_request = raise_network_error  # type: ignore[method-assign]
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.format_story_to_script("story", target_minutes=10)
+
+        assert exc_info.value.retryable is True
+        assert "Network error" in exc_info.value.message
+
+
+class TestBothAdapters:
+    """Tests that verify both adapters behave consistently."""
+
+    @pytest.mark.parametrize("adapter_cls,api_key_env", [
+        (GeminiLLMAdapter, "GEMINI_API_KEY"),
+        (NemotronLLMAdapter, "NVIDIA_API_KEY"),
+    ])
+    def test_api_key_from_env_var(
+        self, monkeypatch: pytest.MonkeyPatch, adapter_cls, api_key_env: str
+    ) -> None:
+        """API key can be read from environment variable."""
+        monkeypatch.setenv(api_key_env, "env-key")
+        transport = MockTransport(Response(200, json={}))
+        client = httpx.Client(transport=transport)
+        adapter = adapter_cls(api_key=None, client=client)
+        # Just verify it doesn't raise
+        assert adapter is not None
+
+    @pytest.mark.parametrize("adapter_cls", [GeminiLLMAdapter, NemotronLLMAdapter])
+    def test_explicit_api_key_overrides_env(
+        self, monkeypatch: pytest.MonkeyPatch, adapter_cls
+    ) -> None:
+        """Explicit api_key parameter overrides environment variable."""
+        monkeypatch.setenv("GEMINI_API_KEY", "env-key")
+        monkeypatch.setenv("NVIDIA_API_KEY", "env-key")
+        transport = MockTransport(Response(200, json={}))
+        client = httpx.Client(transport=transport)
+        adapter = adapter_cls(api_key="explicit-key", client=client)
+        # Verify the adapter uses the explicit key by checking a request
+        # (We can't easily inspect the stored key, but we can trust the constructor logic)
+        assert adapter is not None

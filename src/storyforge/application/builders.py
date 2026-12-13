@@ -111,8 +111,8 @@ class FFmpegFilterGraphBuilder:
     ) -> FFmpegFilterGraphBuilder:
         """Add Ken Burns zoom/pan effect."""
         out = output_label or self._next_label()
-        zoom_expr = f"zoom={zoom_start}+(zoom_end-{zoom_start})*t/{duration_sec}"
-        total_frames = int(duration_sec * fps)
+        total_frames = max(1, int(duration_sec * fps))
+        zoom_expr = f"{zoom_start}+({zoom_end}-{zoom_start})*on/{total_frames}"
         filter_str = (
             f"[{input_label}]"
             f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
