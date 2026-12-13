@@ -182,11 +182,13 @@ class TestGeminiLLMAdapter:
         result = adapter.format_story_to_script("Raw story", target_minutes=15)
         assert result == "Formatted script output"
 
-        # Verify request was made correctly
+        # Verify request was made correctly with x-goog-api-key header
         assert len(transport.requests) == 1
         req = transport.requests[0]
         assert req.url.path.endswith(":generateContent")
-        assert req.headers["Authorization"] == "Bearer test-key"
+        assert req.headers["x-goog-api-key"] == "test-key"
+        assert req.headers["Content-Type"] == "application/json"
+        assert "Authorization" not in req.headers
         payload = json.loads(req.content)
         assert "Raw story" in str(payload)
 
@@ -245,6 +247,18 @@ class TestGeminiLLMAdapter:
         assert exc_info.value.retryable is False
         assert "Invalid EpisodeIR schema" in exc_info.value.message
 
+    def test_non_dict_response_raises_studio_plugin_error(self) -> None:
+        """Non-dict response raises StudioPluginError (non-retryable)."""
+        transport = MockTransport(Response(200, json=["not", "a", "dict"]))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.format_story_to_script("story", target_minutes=10)
+
+        assert exc_info.value.retryable is False
+        assert "Unexpected response type" in exc_info.value.message
+
     def test_network_error_raises_retryable_studio_plugin_error(self) -> None:
         """Network error raises retryable StudioPluginError."""
         def raise_network_error(request: httpx.Request) -> Response:
@@ -260,6 +274,13 @@ class TestGeminiLLMAdapter:
 
         assert exc_info.value.retryable is True
         assert "Network error" in exc_info.value.message
+
+    def test_default_model_id_is_gemini_2_5_flash(self) -> None:
+        """Default model ID is gemini-2.5-flash."""
+        transport = MockTransport(_gemini_success_response("test"))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+        assert adapter._model == "gemini-2.5-flash"
 
 
 class TestNemotronLLMAdapter:
@@ -330,13 +351,13 @@ class TestNemotronLLMAdapter:
         result = adapter.format_story_to_script("Raw story", target_minutes=15)
         assert result == "Formatted script output"
 
-        # Verify request was made correctly
+        # Verify request was made correctly with Authorization: Bearer header
         assert len(transport.requests) == 1
         req = transport.requests[0]
         assert req.url.path == "/v1/chat/completions"
         assert req.headers["Authorization"] == "Bearer test-key"
+        assert req.headers["Content-Type"] == "application/json"
         payload = json.loads(req.content)
-        assert payload["model"] == "nvidia/nemotron-3-ultra"
         assert "Raw story" in str(payload)
 
     def test_happy_path_compile_script_to_ir(self) -> None:
@@ -394,12 +415,38 @@ class TestNemotronLLMAdapter:
         assert exc_info.value.retryable is False
         assert "Invalid EpisodeIR schema" in exc_info.value.message
 
+    def test_non_string_content_raises_studio_plugin_error(self) -> None:
+        """Non-string content in response raises StudioPluginError (non-retryable)."""
+        transport = MockTransport(
+            Response(200, json={"choices": [{"message": {"content": 123}}]})
+        )
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.format_story_to_script("story", target_minutes=10)
+
+        assert exc_info.value.retryable is False
+        assert "Unexpected content type" in exc_info.value.message
+
+    def test_non_dict_response_raises_studio_plugin_error(self) -> None:
+        """Non-dict response raises StudioPluginError (non-retryable)."""
+        transport = MockTransport(Response(200, json=["not", "a", "dict"]))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.format_story_to_script("story", target_minutes=10)
+
+        assert exc_info.value.retryable is False
+        assert "Unexpected response type" in exc_info.value.message
+
     def test_network_error_raises_retryable_studio_plugin_error(self) -> None:
         """Network error raises retryable StudioPluginError."""
         def raise_network_error(request: httpx.Request) -> Response:
             raise httpx.ConnectError("Connection failed")
 
-        transport = MockTransport(Response(200))
+        transport = MockTransport(Response(200))  # Won't be used
         transport.handle_request = raise_network_error  # type: ignore[method-assign]
         client = httpx.Client(transport=transport)
         adapter = NemotronLLMAdapter(api_key="test-key", client=client)
@@ -409,6 +456,13 @@ class TestNemotronLLMAdapter:
 
         assert exc_info.value.retryable is True
         assert "Network error" in exc_info.value.message
+
+    def test_default_model_id_is_nemotron_3_ultra(self) -> None:
+        """Default model ID is nvidia/nemotron-3-ultra-550b-a55b."""
+        transport = MockTransport(_nemotron_success_response("test"))
+        client = httpx.Client(transport=transport)
+        adapter = NemotronLLMAdapter(api_key="test-key", client=client)
+        assert adapter._model == "nvidia/nemotron-3-ultra-550b-a55b"
 
 
 class TestBothAdapters:
@@ -442,3 +496,51 @@ class TestBothAdapters:
         # Verify the adapter uses the explicit key by checking a request
         # (We can't easily inspect the stored key, but we can trust the constructor logic)
         assert adapter is not None
+
+
+def _gemini_success_response(text: str) -> Response:
+    return Response(
+        200,
+        json={
+            "candidates": [
+                {"content": {"parts": [{"text": text}]}}
+            ]
+        },
+    )
+
+
+def _gemini_json_response(json_data: dict) -> Response:
+    return Response(
+        200,
+        json={
+            "candidates": [
+                {"content": {"parts": [{"text": json.dumps(json_data)}]}}
+            ]
+        },
+    )
+
+
+def _nemotron_success_response(text: str) -> Response:
+    return Response(
+        200,
+        json={
+            "choices": [
+                {"message": {"content": text}}
+            ]
+        },
+    )
+
+
+def _nemotron_json_response(json_data: dict) -> Response:
+    return Response(
+        200,
+        json={
+            "choices": [
+                {"message": {"content": json.dumps(json_data)}}
+            ]
+        },
+    )
+
+
+def _error_response(status_code: int, message: str) -> Response:
+    return Response(status_code, json={"error": {"message": message}})

@@ -25,28 +25,38 @@ class _BaseLLMAdapter(ILLMProvider):
         provider_name: str,
         client: httpx.Client | None = None,
     ) -> None:
-        self._api_key = api_key or os.getenv(env_var, "")
-        if not self._api_key or not self._api_key.strip():
+        api_key = api_key or os.getenv(env_var, "")
+        if not api_key or not api_key.strip():
             raise ProviderAuthError(
                 f"API key not provided for {provider_name}. Set {env_var} or pass api_key.",
                 provider=provider_name,
             )
+        self._api_key: str = api_key
         self._base_url = base_url
         self._model = model
         self._provider_name = provider_name
         self._client = client or httpx.Client(timeout=60.0)
 
-    def _make_request(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Make HTTP request with error mapping."""
-        headers = {
+    def _build_headers(self) -> dict[str, str]:
+        """Build provider-specific authentication headers."""
+        return {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
+
+    def _make_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Make HTTP request with error mapping."""
+        headers = self._build_headers()
         try:
             response = self._client.post(self._base_url, json=payload, headers=headers)
             response.raise_for_status()
             data = response.json()
-            assert isinstance(data, dict)
+            if not isinstance(data, dict):
+                raise StudioPluginError(
+                    f"Unexpected response type: expected dict, got {type(data).__name__}",
+                    provider=self._provider_name,
+                    retryable=False,
+                )
             return data
         except httpx.HTTPStatusError as err:
             status = err.response.status_code
@@ -127,7 +137,12 @@ class _BaseLLMAdapter(ILLMProvider):
 
     def _parse_json(self, text: str) -> dict[str, object]:
         data = json.loads(text)
-        assert isinstance(data, dict)
+        if not isinstance(data, dict):
+            raise StudioPluginError(
+                f"Parsed JSON is not a dict: got {type(data).__name__}",
+                provider=self._provider_name,
+                retryable=False,
+            )
         return data
 
 
@@ -138,7 +153,7 @@ class GeminiLLMAdapter(_BaseLLMAdapter):
         self,
         api_key: str | None = None,
         *,
-        model: str = "gemini-1.5-pro",
+        model: str = "gemini-2.5-flash",
         client: httpx.Client | None = None,
     ) -> None:
         super().__init__(
@@ -149,6 +164,13 @@ class GeminiLLMAdapter(_BaseLLMAdapter):
             provider_name="gemini",
             client=client,
         )
+
+    def _build_headers(self) -> dict[str, str]:
+        """Build Gemini-specific headers (x-goog-api-key)."""
+        return {
+            "x-goog-api-key": self._api_key,
+            "Content-Type": "application/json",
+        }
 
     def _extract_text(self, response: dict[str, Any]) -> str:
         candidates = response.get("candidates", [])
@@ -196,7 +218,7 @@ class NemotronLLMAdapter(_BaseLLMAdapter):
         self,
         api_key: str | None = None,
         *,
-        model: str = "nvidia/nemotron-3-ultra",
+        model: str = "nvidia/nemotron-3-ultra-550b-a55b",
         client: httpx.Client | None = None,
     ) -> None:
         super().__init__(
@@ -214,7 +236,12 @@ class NemotronLLMAdapter(_BaseLLMAdapter):
             return ""
         message = choices[0].get("message", {})
         content = message.get("content", "")
-        assert isinstance(content, str)
+        if not isinstance(content, str):
+            raise StudioPluginError(
+                f"Unexpected content type: expected str, got {type(content).__name__}",
+                provider=self._provider_name,
+                retryable=False,
+            )
         return content
 
     def _build_format_payload(self, raw_story: str, target_minutes: int) -> dict[str, Any]:
