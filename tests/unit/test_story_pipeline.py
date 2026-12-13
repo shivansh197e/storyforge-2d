@@ -282,6 +282,48 @@ class TestStoryPipeline:
         assert store.saved[0].episode_ir is not None
 
 
+    def test_stage3_compile_to_ir_schema_validation_failure_marks_failed(self) -> None:
+        """Stage 3: Pydantic schema validation failure marks context FAILED and raises
+        ValidationError."""
+        llm = FakeLLMProvider()
+        store = FakeCheckpointStore()
+        validator = FakeValidator()
+        pipeline = StoryPipeline(llm=llm, checkpoint_store=store, validator=validator)
+
+        context = EpisodeContext(episode_id="ep1")
+        context.approve("alice")
+
+        # LLM returns invalid IR (missing required fields)
+        llm.responses.compile_script_to_ir = {"episode_id": "ep1"}
+
+        with pytest.raises(ValidationError, match="EpisodeIR schema validation failed"):
+            pipeline.compile_to_ir(context, "Approved script", style_pack_id="pack1")
+
+        assert context.state.name == "FAILED"
+        assert context.failure_reason is not None
+        assert "Schema validation failed" in context.failure_reason
+        assert len(store.saved) == 1
+
+    def test_stage3_compile_to_ir_schema_validation_failure_preserves_checkpoint(self) -> None:
+        """Stage 3: schema validation failure saves checkpoint with FAILED state."""
+        llm = FakeLLMProvider()
+        store = FakeCheckpointStore()
+        pipeline = StoryPipeline(llm=llm, checkpoint_store=store)
+
+        context = EpisodeContext(episode_id="ep1")
+        context.approve("alice")
+        llm.responses.compile_script_to_ir = {"episode_id": "ep1"}
+
+        with pytest.raises(ValidationError):
+            pipeline.compile_to_ir(context, "Approved script", style_pack_id="pack1")
+
+        # Verify checkpoint was saved with FAILED state
+        assert len(store.saved) == 1
+        saved_ctx = store.saved[0]
+        assert saved_ctx.state.name == "FAILED"
+        assert saved_ctx.failure_reason is not None
+
+
 class TestStoryPipelineIntegration:
     """Integration tests with real SQLiteCheckpointCaretaker."""
 

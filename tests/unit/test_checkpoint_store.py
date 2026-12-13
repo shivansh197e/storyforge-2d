@@ -209,3 +209,12 @@ class TestSQLiteCheckpointCaretaker:
             assert loaded.approved_by == "alice"
             assert loaded.episode_ir is not None
             assert loaded.episode_ir.episode_id == "ep1"
+
+    def test_nested_db_path_creates_directories(self, tmp_path: Path) -> None:
+        """Nested DB path creates parent directories automatically."""
+        db_path = tmp_path / "nested" / "dir" / "cp.db"
+        with SQLiteCheckpointCaretaker(db_path) as caretaker:
+            caretaker.save(_valid_context("ep1"))
+            loaded = caretaker.load("ep1")
+            assert loaded is not None
+            assert loaded.episode_id == "ep1"

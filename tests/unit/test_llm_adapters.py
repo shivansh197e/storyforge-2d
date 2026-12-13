@@ -464,6 +464,45 @@ class TestNemotronLLMAdapter:
         adapter = NemotronLLMAdapter(api_key="test-key", client=client)
         assert adapter._model == "nvidia/nemotron-3-ultra-550b-a55b"
 
+    def test_http_200_non_json_body_raises_studio_plugin_error(self) -> None:
+        """HTTP 200 with non-JSON (e.g., HTML) body raises StudioPluginError."""
+        transport = MockTransport(Response(200, text="<html>Not JSON</html>"))
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.format_story_to_script("story", target_minutes=10)
+
+        assert exc_info.value.retryable is False
+        assert "Invalid JSON HTTP response" in exc_info.value.message
+
+    def test_context_manager_closes_client(self) -> None:
+        """Context manager closes client when adapter owns it."""
+        transport = MockTransport(_gemini_success_response("test"))
+        # Create adapter without passing client (it should own it)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=None)
+        adapter._client = httpx.Client(transport=transport)
+
+        with adapter as ctx_adapter:
+            assert ctx_adapter is adapter
+            result = ctx_adapter.format_story_to_script("test", target_minutes=1)
+            assert result == "test"
+
+        # Client should be closed after exiting context
+        assert adapter._client is None or adapter._client.is_closed
+
+    def test_context_manager_does_not_close_external_client(self) -> None:
+        """Context manager does not close client when adapter doesn't own it."""
+        transport = MockTransport(_gemini_success_response("test"))
+        external_client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=external_client)
+
+        with adapter:
+            pass
+
+        # External client should not be closed
+        assert not external_client.is_closed
+
 
 class TestBothAdapters:
     """Tests that verify both adapters behave consistently."""

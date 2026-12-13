@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -51,8 +52,9 @@ class CachingRetryLLMProxy(ILLMProvider):
         self, method_name: str, args: tuple[object, ...], kwargs: dict[str, object]
     ) -> str:
         """Compute deterministic SHA-256 key from method name and arguments."""
+        provider_name = type(self._inner).__name__
         key_data = json.dumps(
-            {"method": method_name, "args": args, "kwargs": kwargs},
+            {"provider": provider_name, "method": method_name, "args": args, "kwargs": kwargs},
             sort_keys=True,
             separators=(",", ":"),
             default=str,
@@ -66,8 +68,7 @@ class CachingRetryLLMProxy(ILLMProvider):
         cache_path = self._get_cache_path(cache_key)
         if cache_path.exists():
             try:
-                data = json.loads(cache_path.read_text(encoding="utf-8"))
-                assert isinstance(data, object)
+                data: object = json.loads(cache_path.read_text(encoding="utf-8"))
                 return data
             except (json.JSONDecodeError, OSError):
                 return None
@@ -75,10 +76,17 @@ class CachingRetryLLMProxy(ILLMProvider):
 
     def _save_to_cache(self, cache_key: str, value: object) -> None:
         cache_path = self._get_cache_path(cache_key)
-        with contextlib.suppress(OSError):
-            cache_path.write_text(
+        # Atomic write: write to temp file then os.replace
+        tmp_name = f".{cache_key}.{os.getpid()}.tmp"
+        tmp_path = self._cache_dir / tmp_name
+        try:
+            tmp_path.write_text(
                 json.dumps(value, separators=(",", ":"), default=str), encoding="utf-8"
             )
+            os.replace(tmp_path, cache_path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
 
     def _call_with_retry(self, method_name: str, *args: object, **kwargs: object) -> object:
         """Call inner method with retry logic for retryable errors."""
@@ -102,7 +110,7 @@ class CachingRetryLLMProxy(ILLMProvider):
                 raise StudioPluginError(
                     f"Unexpected error in {method_name}: {err}",
                     provider=type(self._inner).__name__,
-                    retryable=True,
+                    retryable=False,
                     details={"original_error": str(err)},
                 ) from err
 
@@ -138,14 +146,22 @@ class CachingRetryLLMProxy(ILLMProvider):
         )
         cached = self._load_from_cache(cache_key)
         if cached is not None:
-            self._cache_hits += 1
-            assert isinstance(cached, dict)
-            return cached
+            if isinstance(cached, dict):
+                self._cache_hits += 1
+                return cached
+            # Corrupted/non-dict cache: treat as cache miss and recompute
+            self._cache_misses += 1
+        else:
+            self._cache_misses += 1
 
-        self._cache_misses += 1
         result = self._call_with_retry(
             "compile_script_to_ir", approved_script, style_pack_id=style_pack_id
         )
+        if not isinstance(result, dict):
+            raise StudioPluginError(
+                f"Unexpected result type: expected dict, got {type(result).__name__}",
+                provider=type(self._inner).__name__,
+                retryable=False,
+            )
         self._save_to_cache(cache_key, result)
-        assert isinstance(result, dict)
         return result

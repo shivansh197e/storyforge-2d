@@ -33,6 +33,8 @@ class SQLiteCheckpointCaretaker:
 
     def _init_db(self) -> None:
         """Initialize database with WAL mode and schema."""
+        if str(self._db_path) != ":memory:":
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self._db_path)
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute(

@@ -59,7 +59,10 @@ class PluginRegistry:
         extra_paths_str = os.environ.get(env_var, "")
         if extra_paths_str:
             for path_str in extra_paths_str.split(os.pathsep):
-                path = Path(path_str)
+                stripped = path_str.strip()
+                if not stripped:
+                    continue
+                path = Path(stripped)
                 if path.exists() and path.is_dir():
                     for item in path.iterdir():
                         if item.is_dir() and not item.name.startswith("."):

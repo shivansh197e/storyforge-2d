@@ -35,7 +35,8 @@ class _BaseLLMAdapter(ILLMProvider):
         self._base_url = base_url
         self._model = model
         self._provider_name = provider_name
-        self._client = client or httpx.Client(timeout=60.0)
+        self._owns_client = client is None
+        self._client: httpx.Client | None = client or httpx.Client(timeout=60.0)
 
     def _build_headers(self) -> dict[str, str]:
         """Build provider-specific authentication headers."""
@@ -47,6 +48,7 @@ class _BaseLLMAdapter(ILLMProvider):
     def _make_request(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Make HTTP request with error mapping."""
         headers = self._build_headers()
+        assert self._client is not None, "HTTP client not initialized"
         try:
             response = self._client.post(self._base_url, json=payload, headers=headers)
             response.raise_for_status()
@@ -80,6 +82,13 @@ class _BaseLLMAdapter(ILLMProvider):
                 f"Network error: {err}",
                 provider=self._provider_name,
                 retryable=True,
+            ) from err
+        except ValueError as err:
+            # json.JSONDecodeError is a subclass of ValueError
+            raise StudioPluginError(
+                f"Invalid JSON HTTP response: {err}",
+                provider=self._provider_name,
+                retryable=False,
             ) from err
 
     def _extract_text(self, response: dict[str, Any]) -> str:
@@ -144,6 +153,23 @@ class _BaseLLMAdapter(ILLMProvider):
                 retryable=False,
             )
         return data
+
+    def close(self) -> None:
+        """Close the underlying HTTP client if owned by this adapter."""
+        if self._owns_client and self._client is not None:
+            self._client.close()
+            self._client = None
+
+    def __enter__(self) -> _BaseLLMAdapter:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: object | None,
+    ) -> None:
+        self.close()
 
 
 class GeminiLLMAdapter(_BaseLLMAdapter):

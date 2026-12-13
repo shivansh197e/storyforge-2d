@@ -142,7 +142,14 @@ class StoryPipeline:
             )
 
         raw_ir = self._llm.compile_script_to_ir(approved_script, style_pack_id=style_pack_id)
-        episode_ir = EpisodeIR.model_validate(raw_ir)
+        try:
+            episode_ir = EpisodeIR.model_validate(raw_ir)
+        except Exception as err:
+            context.fail(f"Schema validation failed: {err}")
+            self._save_checkpoint(context)
+            raise ValidationError(
+                "EpisodeIR schema validation failed", details={"error": str(err)}
+            ) from err
 
         if self._validator is not None:
             validation = self._validator(episode_ir)

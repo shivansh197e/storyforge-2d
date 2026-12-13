@@ -183,3 +183,27 @@ class TestDiscoverStylePacks:
 
         assert "pack1" in packs
         assert "pack2" in packs
+
+    def test_trailing_pathsep_and_blank_segments_ignored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Trailing pathsep or blank segments in env var do not pick up CWD."""
+        public = tmp_path / "public"
+        public.mkdir()
+        (public / "pack1").mkdir()
+
+        private = tmp_path / "private"
+        private.mkdir()
+        (private / "pack2").mkdir()
+
+        # Trailing pathsep creates empty segment; also test blank segment in middle
+        monkeypatch.setenv("STORYFORGE_STYLE_PATHS", f"{private}{os.pathsep}{os.pathsep}")
+
+        registry = PluginRegistry()
+        packs = registry.discover_style_packs(public)
+
+        # Should find pack1 from public and pack2 from private
+        # Should NOT pick up any CWD directories (which would be empty or random)
+        assert "pack1" in packs
+        assert "pack2" in packs
+        assert packs["pack2"] == private / "pack2"

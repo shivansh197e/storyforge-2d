@@ -1,6 +1,7 @@
 """Tests for CachingRetryLLMProxy - Basis Path Coverage."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -216,8 +217,8 @@ class TestCachingRetryLLMProxy:
         # Delays: 0.1, 0.2, 0.4 (base * 2^attempt for attempt 0, 1, 2)
         assert sleep_calls == [0.1, 0.2, 0.4]
 
-    def test_unexpected_exception_wrapped_as_retryable(self, tmp_path: Path) -> None:
-        """Unexpected exceptions are wrapped as retryable StudioPluginError."""
+    def test_unexpected_exception_wrapped_as_non_retryable(self, tmp_path: Path) -> None:
+        """Unexpected exceptions are wrapped as non-retryable StudioPluginError."""
         inner = MockLLMProvider()
         inner.side_effect = ValueError("unexpected")
         proxy = CachingRetryLLMProxy(inner, cache_dir=tmp_path, max_retries=1, base_delay_sec=0.01)
@@ -225,7 +226,7 @@ class TestCachingRetryLLMProxy:
         with pytest.raises(StudioPluginError) as exc_info:
             proxy.format_story_to_script("story", target_minutes=10)
 
-        assert exc_info.value.retryable is True
+        assert exc_info.value.retryable is False
         assert "unexpected" in exc_info.value.message
 
     def test_max_retries_zero_means_no_retry(self, tmp_path: Path) -> None:
@@ -239,3 +240,76 @@ class TestCachingRetryLLMProxy:
 
         assert inner.call_count == 1
         assert proxy.retry_count == 0
+
+    def test_corrupt_non_dict_cache_treated_as_miss_and_overwritten(self, tmp_path: Path) -> None:
+        """Corrupt or non-dict cache file is treated as cache miss and overwritten."""
+        inner = MockLLMProvider()
+        proxy = CachingRetryLLMProxy(inner, cache_dir=tmp_path, max_retries=3)
+
+        # Manually write a non-dict (string) cache file
+        cache_key = proxy._compute_cache_key(
+            "compile_script_to_ir", ("script",), {"style_pack_id": "pack1"}
+        )
+        cache_path = proxy._get_cache_path(cache_key)
+        cache_path.write_text(json.dumps("not a dict"), encoding="utf-8")
+
+        # Call should treat as miss and recompute
+        result = proxy.compile_script_to_ir("script", style_pack_id="pack1")
+        expected = {
+            "episode_id": "ep1",
+            "title": "Test",
+            "style_pack_id": "pack1",
+            "acts": [],
+        }
+        assert result == expected
+        assert inner.call_count == 1
+        assert proxy.cache_misses == 1
+        assert proxy.cache_hits == 0
+
+        # Verify cache now contains correct dict
+        cached_data = json.loads(cache_path.read_text(encoding="utf-8"))
+        assert isinstance(cached_data, dict)
+        assert cached_data == expected
+
+    def test_different_providers_sharing_cache_dir_do_not_collide(self, tmp_path: Path) -> None:
+        """Two different provider classes sharing cache_dir do not collide."""
+        class ProviderA(ILLMProvider):
+            def format_story_to_script(self, raw_story: str, *, target_minutes: int = 15) -> str:
+                return "provider A"
+
+            def compile_script_to_ir(
+                self, approved_script: str, *, style_pack_id: str
+            ) -> dict[str, object]:
+                return {"provider": "A"}
+
+        class ProviderB(ILLMProvider):
+            def format_story_to_script(self, raw_story: str, *, target_minutes: int = 15) -> str:
+                return "provider B"
+
+            def compile_script_to_ir(
+                self, approved_script: str, *, style_pack_id: str
+            ) -> dict[str, object]:
+                return {"provider": "B"}
+
+        inner_a = ProviderA()
+        inner_b = ProviderB()
+        proxy_a = CachingRetryLLMProxy(inner_a, cache_dir=tmp_path, max_retries=3)
+        proxy_b = CachingRetryLLMProxy(inner_b, cache_dir=tmp_path, max_retries=3)
+
+        # First calls - cache misses
+        result_a1 = proxy_a.format_story_to_script("story", target_minutes=10)
+        result_b1 = proxy_b.format_story_to_script("story", target_minutes=10)
+        assert result_a1 == "provider A"
+        assert result_b1 == "provider B"
+        assert proxy_a.cache_misses == 1
+        assert proxy_b.cache_misses == 1
+
+        # Second calls - should be cache hits (separate keys)
+        result_a2 = proxy_a.format_story_to_script("story", target_minutes=10)
+        result_b2 = proxy_b.format_story_to_script("story", target_minutes=10)
+        assert result_a2 == "provider A"
+        assert result_b2 == "provider B"
+        assert proxy_a.cache_hits == 1
+        assert proxy_b.cache_hits == 1
+        assert proxy_a.cache_misses == 1
+        assert proxy_b.cache_misses == 1

@@ -27,6 +27,7 @@ def is_private_path(file_path: str) -> bool:
     private_path_patterns = [
         r"^packs/private/",
         r"^voice_samples/",
+        r"^\.env$",
     ]
     return any(re.match(pattern, file_path) for pattern in private_path_patterns)
 
@@ -37,6 +38,8 @@ def has_user_paths(content: str) -> list[str]:
         violations.append("Windows user path found")
     if re.search(r"/Users/[A-Za-z0-9._-]+/", content):
         violations.append("Mac user path found")
+    if re.search(r"/home/[A-Za-z0-9._-]+/", content):
+        violations.append("Linux user path found")
     return violations
 
 
