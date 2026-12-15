@@ -4,12 +4,18 @@ from __future__ import annotations
 import math
 import shutil
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from storyforge.domain.errors import StudioPluginError
+
+
+def _validate_pose_name(pose: str) -> None:
+    path = Path(pose)
+    if not pose or pose in {".", ".."} or "\\" in pose or path.name != pose or path.drive:
+        raise ValueError("Pose names must be non-empty filenames without path components.")
 
 
 class CharacterPackManifest(BaseModel):
@@ -75,6 +81,8 @@ class AssetAutoSlicer:
             raise ValueError("target_height must be positive.")
         if not sheet_path.exists():
             raise FileNotFoundError(f"Sprite sheet not found: {sheet_path}")
+        for pose in poses:
+            _validate_pose_name(pose)
 
         output_dir.mkdir(parents=True, exist_ok=True)
         rows = math.ceil(len(poses) / cols)
@@ -128,11 +136,14 @@ class AssetAutoSlicer:
         default_voice_id: str = "default",
     ) -> CharacterPackManifest:
         """Copy pose assets into a pack and write its frozen JSON manifest."""
+        pose_filenames = {pose: path.name for pose, path in pose_paths.items()}
+        if len(set(pose_filenames.values())) != len(pose_filenames):
+            raise ValueError("Pose asset filenames must be unique within a character pack.")
         manifest = CharacterPackManifest(
             character_id=character_id,
             display_name=display_name,
             height_scale=height_scale,
-            poses={pose: path.name for pose, path in pose_paths.items()},
+            poses=pose_filenames,
             viseme_mouths=viseme_mouths or {},
             default_voice_id=default_voice_id,
         )
@@ -161,6 +172,12 @@ class AssetAutoSlicer:
 
         pack_root = pack_dir.resolve()
         for pose, filename in manifest.poses.items():
+            if Path(filename).is_absolute() or PureWindowsPath(filename).drive:
+                raise StudioPluginError(
+                    f"Pose file for '{pose}' must use a relative path: {filename}",
+                    provider=self._PROVIDER,
+                    retryable=False,
+                )
             asset_path = (pack_dir / filename).resolve()
             if not asset_path.is_relative_to(pack_root) or not asset_path.is_file():
                 raise StudioPluginError(

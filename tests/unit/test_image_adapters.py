@@ -28,6 +28,7 @@ def _image_response(
     image_bytes: bytes | None = None,
     *,
     status_code: int = 200,
+    mime_type: str = "image/png",
 ) -> httpx.Response:
     data = base64.b64encode(image_bytes or _png_bytes()).decode("ascii")
     return httpx.Response(
@@ -38,7 +39,7 @@ def _image_response(
                     "content": {
                         "parts": [
                             {"text": "generated"},
-                            {"inlineData": {"mimeType": "image/png", "data": data}},
+                            {"inlineData": {"mimeType": mime_type, "data": data}},
                         ]
                     }
                 }
@@ -91,9 +92,10 @@ class TestNanoBananaImageAdapter:
         assert len(requests) == 2
         for pose, path in manifest.pose_paths.items():
             assert path == output_dir / f"{pose}.png"
-            assert path.read_bytes() == _png_bytes((30, 110, 190, 255))
             with Image.open(path) as image:
                 assert image.format == "PNG"
+                assert image.mode == "RGBA"
+                assert image.size == (12, 10)
         assert requests[0].headers["x-goog-api-key"] == "test-key"
         assert requests[0].headers["Content-Type"] == "application/json"
         assert requests[0].url.path.endswith(
@@ -159,9 +161,61 @@ class TestNanoBananaImageAdapter:
         )
 
         assert result == output_path
-        assert output_path.read_bytes() == _png_bytes()
+        with Image.open(output_path) as image:
+            assert image.format == "PNG"
+            assert image.mode == "RGBA"
+            assert image.size == (640, 360)
         payload = json.loads(requests[0].content)
         assert "640x360" in payload["contents"][0]["parts"][0]["text"]
+
+    def test_non_png_pose_response_is_reencoded_as_png(self, tmp_path: Path) -> None:
+        buffer = BytesIO()
+        Image.new("RGB", (9, 7), (30, 100, 160)).save(buffer, format="JPEG")
+        response = _image_response(buffer.getvalue(), mime_type="image/jpeg")
+        adapter = _adapter(httpx.MockTransport(lambda request: response))
+
+        manifest = adapter.generate_pose_sheet(
+            "shape",
+            poses=("idle",),
+            output_dir=tmp_path / "poses",
+        )
+
+        with Image.open(manifest.pose_paths["idle"]) as image:
+            assert image.format == "PNG"
+            assert image.mode == "RGBA"
+            assert image.size == (9, 7)
+
+    def test_undecodable_image_bytes_raise_non_retryable_plugin_error(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        response = _image_response(b"not-an-image")
+        adapter = _adapter(httpx.MockTransport(lambda request: response))
+        with pytest.raises(StudioPluginError, match="decodable image") as exc_info:
+            adapter.generate_background("sky", output_path=tmp_path / "background.png")
+        assert exc_info.value.retryable is False
+
+    @pytest.mark.parametrize("pose", ["../escape", "..\\escape", "/tmp/escape", ""])
+    def test_pose_names_cannot_escape_output_directory(
+        self,
+        pose: str,
+        tmp_path: Path,
+    ) -> None:
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return _image_response()
+
+        adapter = _adapter(httpx.MockTransport(handler))
+        with pytest.raises(ValueError, match="Pose names"):
+            adapter.generate_pose_sheet(
+                "shape",
+                poses=(pose,),
+                output_dir=tmp_path / "poses",
+            )
+        assert requests == []
+        assert not (tmp_path / "poses").exists()
 
     @pytest.mark.parametrize("status_code", [401, 403])
     def test_auth_http_errors(self, status_code: int, tmp_path: Path) -> None:
@@ -320,6 +374,18 @@ class TestProceduralImageAdapter:
             assert image.size == (320, 180)
             assert image.getchannel("A").getextrema() == (255, 255)
             assert image.getpixel((0, 0)) != image.getpixel((0, 179))
+
+    def test_procedural_pose_name_cannot_escape_output_directory(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        with pytest.raises(ValueError, match="Pose names"):
+            ProceduralImageAdapter().generate_pose_sheet(
+                "shape",
+                poses=("../escape",),
+                output_dir=tmp_path / "poses",
+            )
+        assert not (tmp_path / "escape.png").exists()
 
     @pytest.mark.parametrize(("width", "height"), [(0, 100), (100, 0), (-1, 100)])
     def test_invalid_background_dimensions(

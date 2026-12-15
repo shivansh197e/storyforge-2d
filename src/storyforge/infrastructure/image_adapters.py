@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 import os
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,12 @@ from PIL import Image, ImageDraw
 
 from storyforge.domain.errors import ProviderAuthError, ProviderRateLimitError, StudioPluginError
 from storyforge.domain.protocols import CharacterRigManifest, IImageGenStrategy
+
+
+def _validate_pose_name(pose: str) -> None:
+    path = Path(pose)
+    if not pose or pose in {".", ".."} or "\\" in pose or path.name != pose or path.drive:
+        raise ValueError("Pose names must be non-empty filenames without path components.")
 
 
 class NanoBananaImageAdapter(IImageGenStrategy):
@@ -65,6 +72,8 @@ class NanoBananaImageAdapter(IImageGenStrategy):
         output_dir: Path,
     ) -> CharacterRigManifest:
         """Generate pose PNGs, optionally restyling an encoded reference image."""
+        for pose in poses:
+            _validate_pose_name(pose)
         output_dir.mkdir(parents=True, exist_ok=True)
         pose_paths: dict[str, Path] = {}
         for pose in poses:
@@ -72,7 +81,7 @@ class NanoBananaImageAdapter(IImageGenStrategy):
             response = self._make_request(payload)
             image_bytes = self._extract_image_bytes(response)
             output_path = output_dir / f"{pose}.png"
-            output_path.write_bytes(image_bytes)
+            self._write_png(image_bytes, output_path)
             pose_paths[pose] = output_path
 
         return CharacterRigManifest(
@@ -97,8 +106,29 @@ class NanoBananaImageAdapter(IImageGenStrategy):
         payload = self._build_payload(background_prompt, None, None)
         response = self._make_request(payload)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(self._extract_image_bytes(response))
+        image_bytes = self._extract_image_bytes(response)
+        self._write_png(image_bytes, output_path, size=(width, height))
         return output_path
+
+    def _write_png(
+        self,
+        image_bytes: bytes,
+        output_path: Path,
+        *,
+        size: tuple[int, int] | None = None,
+    ) -> None:
+        try:
+            with Image.open(BytesIO(image_bytes)) as source:
+                image = source.convert("RGBA")
+        except (OSError, ValueError) as err:
+            raise StudioPluginError(
+                "Image generation response did not contain a decodable image.",
+                provider=self._PROVIDER,
+                retryable=False,
+            ) from err
+        if size is not None:
+            image = image.resize(size, Image.Resampling.LANCZOS)
+        image.save(output_path, format="PNG")
 
     def _build_payload(
         self,
@@ -262,6 +292,8 @@ class ProceduralImageAdapter(IImageGenStrategy):
         output_dir: Path,
     ) -> CharacterRigManifest:
         """Draw distinct solid silhouettes on transparent RGBA canvases."""
+        for pose in poses:
+            _validate_pose_name(pose)
         output_dir.mkdir(parents=True, exist_ok=True)
         pose_paths: dict[str, Path] = {}
         for index, pose in enumerate(poses):

@@ -122,6 +122,17 @@ class TestSlicePoseGrid:
                 target_height=target_height,
             )
 
+    def test_pose_name_cannot_escape_output_directory(self, tmp_path: Path) -> None:
+        sheet_path = _write_sprite_sheet(tmp_path / "sheet.png")
+        with pytest.raises(ValueError, match="Pose names"):
+            AssetAutoSlicer().slice_pose_grid(
+                sheet_path,
+                poses=("../escape",),
+                cols=1,
+                output_dir=tmp_path / "poses",
+            )
+        assert not (tmp_path / "escape.png").exists()
+
     def test_missing_sheet_raises_file_not_found(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError):
             AssetAutoSlicer().slice_pose_grid(
@@ -168,6 +179,25 @@ class TestCharacterPack:
         assert built.model_config["frozen"] is True
         assert built.model_config["extra"] == "forbid"
 
+    def test_build_rejects_duplicate_pose_basenames(self, tmp_path: Path) -> None:
+        first_dir = tmp_path / "first"
+        second_dir = tmp_path / "second"
+        first_dir.mkdir()
+        second_dir.mkdir()
+        first_path = first_dir / "shared.png"
+        second_path = second_dir / "shared.png"
+        Image.new("RGBA", (10, 10), (255, 0, 0, 255)).save(first_path)
+        Image.new("RGBA", (10, 10), (0, 255, 0, 255)).save(second_path)
+
+        with pytest.raises(ValueError, match="must be unique"):
+            AssetAutoSlicer().build_character_pack(
+                character_id="shape",
+                display_name="Shape",
+                pose_paths={"idle": first_path, "wave": second_path},
+                pack_dir=tmp_path / "pack",
+            )
+        assert not (tmp_path / "pack").exists()
+
     def test_build_supports_default_optional_fields(self, tmp_path: Path) -> None:
         pose_path = tmp_path / "idle.png"
         Image.new("RGBA", (10, 10)).save(pose_path)
@@ -212,6 +242,24 @@ class TestCharacterPack:
             encoding="utf-8",
         )
         with pytest.raises(StudioPluginError, match="outside"):
+            AssetAutoSlicer().load_character_pack(pack_dir)
+
+    def test_load_rejects_absolute_pose_path_inside_pack(self, tmp_path: Path) -> None:
+        pack_dir = tmp_path / "pack"
+        pack_dir.mkdir()
+        pose_path = pack_dir / "idle.png"
+        Image.new("RGBA", (10, 10)).save(pose_path)
+        (pack_dir / "character_pack.json").write_text(
+            json.dumps(
+                {
+                    "character_id": "shape",
+                    "display_name": "Shape",
+                    "poses": {"idle": str(pose_path.resolve())},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(StudioPluginError, match="relative path"):
             AssetAutoSlicer().load_character_pack(pack_dir)
 
     @pytest.mark.parametrize(
