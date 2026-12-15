@@ -1,0 +1,337 @@
+"""Offline tests for hosted and procedural image generation adapters."""
+from __future__ import annotations
+
+import base64
+import json
+from io import BytesIO
+from pathlib import Path
+
+import httpx
+import pytest
+from PIL import Image
+
+from storyforge.domain.errors import ProviderAuthError, ProviderRateLimitError, StudioPluginError
+from storyforge.domain.protocols import IImageGenStrategy
+from storyforge.infrastructure.image_adapters import (
+    NanoBananaImageAdapter,
+    ProceduralImageAdapter,
+)
+
+
+def _png_bytes(color: tuple[int, int, int, int] = (40, 120, 200, 255)) -> bytes:
+    buffer = BytesIO()
+    Image.new("RGBA", (12, 10), color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _image_response(
+    image_bytes: bytes | None = None,
+    *,
+    status_code: int = 200,
+) -> httpx.Response:
+    data = base64.b64encode(image_bytes or _png_bytes()).decode("ascii")
+    return httpx.Response(
+        status_code,
+        json={
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "generated"},
+                            {"inlineData": {"mimeType": "image/png", "data": data}},
+                        ]
+                    }
+                }
+            ]
+        },
+    )
+
+
+def _adapter(
+    handler: httpx.MockTransport | None = None,
+) -> NanoBananaImageAdapter:
+    transport = handler or httpx.MockTransport(lambda request: _image_response())
+    return NanoBananaImageAdapter(
+        api_key="test-key",
+        client=httpx.Client(transport=transport),
+    )
+
+
+class TestNanoBananaImageAdapter:
+    def test_missing_api_key_raises_auth_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        with pytest.raises(ProviderAuthError, match="GEMINI_API_KEY"):
+            NanoBananaImageAdapter()
+
+    def test_text_to_pose_sheet_writes_pngs_and_sends_auth_header(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return _image_response(_png_bytes((30, 110, 190, 255)))
+
+        transport = httpx.MockTransport(handler)
+        adapter = _adapter(transport)
+        output_dir = tmp_path / "poses"
+        manifest = adapter.generate_pose_sheet(
+            "A geometric paper character",
+            poses=("idle", "wave"),
+            output_dir=output_dir,
+        )
+
+        assert isinstance(adapter, IImageGenStrategy)
+        assert manifest.character_id == "poses"
+        assert set(manifest.pose_paths) == {"idle", "wave"}
+        assert len(requests) == 2
+        for pose, path in manifest.pose_paths.items():
+            assert path == output_dir / f"{pose}.png"
+            assert path.read_bytes() == _png_bytes((30, 110, 190, 255))
+            with Image.open(path) as image:
+                assert image.format == "PNG"
+        assert requests[0].headers["x-goog-api-key"] == "test-key"
+        assert requests[0].headers["Content-Type"] == "application/json"
+        assert requests[0].url.path.endswith(
+            "/models/gemini-2.5-flash-image:generateContent"
+        )
+        payload = json.loads(requests[0].content)
+        assert "idle" in payload["contents"][0]["parts"][0]["text"]
+
+    def test_reference_restyle_sends_base64_inline_data(self, tmp_path: Path) -> None:
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return _image_response()
+
+        adapter = _adapter(httpx.MockTransport(handler))
+        reference_path = tmp_path / "reference.png"
+        reference_path.write_bytes(b"generic-reference-image")
+        manifest = adapter.generate_pose_sheet_from_reference(
+            "Restyle as a clean 2D silhouette",
+            reference_image_path=reference_path,
+            poses=("idle",),
+            output_dir=tmp_path / "styled",
+        )
+
+        assert manifest.pose_paths["idle"].is_file()
+        payload = json.loads(requests[0].content)
+        parts = payload["contents"][0]["parts"]
+        assert parts[0]["text"].startswith("Restyle as a clean 2D silhouette")
+        assert parts[1]["inlineData"] == {
+            "mimeType": "image/png",
+            "data": base64.b64encode(b"generic-reference-image").decode("ascii"),
+        }
+
+    @pytest.mark.parametrize(
+        ("suffix", "expected_mime"),
+        [
+            (".jpg", "image/jpeg"),
+            (".jpeg", "image/jpeg"),
+            (".webp", "image/webp"),
+        ],
+    )
+    def test_reference_mime_types(self, suffix: str, expected_mime: str) -> None:
+        assert NanoBananaImageAdapter._mime_type(Path(f"reference{suffix}")) == expected_mime
+
+    def test_generate_background_writes_png_and_includes_dimensions(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return _image_response()
+
+        adapter = _adapter(httpx.MockTransport(handler))
+        output_path = tmp_path / "nested" / "background.png"
+        result = adapter.generate_background(
+            "Layered paper hills",
+            width=640,
+            height=360,
+            output_path=output_path,
+        )
+
+        assert result == output_path
+        assert output_path.read_bytes() == _png_bytes()
+        payload = json.loads(requests[0].content)
+        assert "640x360" in payload["contents"][0]["parts"][0]["text"]
+
+    @pytest.mark.parametrize("status_code", [401, 403])
+    def test_auth_http_errors(self, status_code: int, tmp_path: Path) -> None:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(status_code, text="denied")
+        )
+        adapter = _adapter(transport)
+        with pytest.raises(ProviderAuthError) as exc_info:
+            adapter.generate_background("sky", output_path=tmp_path / "background.png")
+        assert exc_info.value.retryable is False
+
+    @pytest.mark.parametrize("status_code", [429, 500, 503, 599])
+    def test_rate_limit_and_server_errors(self, status_code: int, tmp_path: Path) -> None:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(status_code, text="unavailable")
+        )
+        adapter = _adapter(transport)
+        with pytest.raises(ProviderRateLimitError) as exc_info:
+            adapter.generate_background("sky", output_path=tmp_path / "background.png")
+        assert exc_info.value.retryable is True
+
+    def test_other_http_error_is_non_retryable(self, tmp_path: Path) -> None:
+        transport = httpx.MockTransport(lambda request: httpx.Response(400, text="bad request"))
+        adapter = _adapter(transport)
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.generate_background("sky", output_path=tmp_path / "background.png")
+        assert exc_info.value.retryable is False
+        assert "HTTP error 400" in exc_info.value.message
+
+    def test_missing_inline_data_raises_non_retryable_plugin_error(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        response = httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "no image"}]}}]},
+        )
+        adapter = _adapter(httpx.MockTransport(lambda request: response))
+        with pytest.raises(StudioPluginError, match="inlineData") as exc_info:
+            adapter.generate_pose_sheet(
+                "shape",
+                poses=("idle",),
+                output_dir=tmp_path / "poses",
+            )
+        assert exc_info.value.retryable is False
+
+    @pytest.mark.parametrize(
+        "response_body",
+        [
+            {},
+            {"candidates": []},
+            {"candidates": [{"content": {"parts": {}}}]},
+            {"candidates": [{"content": {"parts": [{"inlineData": {}}]}}]},
+            {"candidates": [{"content": {"parts": [{"inlineData": {"data": "%%%"}}]}}]},
+        ],
+    )
+    def test_malformed_image_payloads(
+        self,
+        response_body: dict[str, object],
+        tmp_path: Path,
+    ) -> None:
+        response = httpx.Response(200, json=response_body)
+        adapter = _adapter(httpx.MockTransport(lambda request: response))
+        with pytest.raises(StudioPluginError) as exc_info:
+            adapter.generate_background("sky", output_path=tmp_path / "background.png")
+        assert exc_info.value.retryable is False
+
+    def test_invalid_json_and_non_object_responses(self, tmp_path: Path) -> None:
+        responses = iter(
+            [
+                httpx.Response(200, text="not-json"),
+                httpx.Response(200, json=["not", "an", "object"]),
+            ]
+        )
+        adapter = _adapter(httpx.MockTransport(lambda request: next(responses)))
+        for _ in range(2):
+            with pytest.raises(StudioPluginError) as exc_info:
+                adapter.generate_background("sky", output_path=tmp_path / "background.png")
+            assert exc_info.value.retryable is False
+
+    def test_network_error_is_retryable(self, tmp_path: Path) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("offline", request=request)
+
+        adapter = _adapter(httpx.MockTransport(handler))
+        with pytest.raises(StudioPluginError, match="network error") as exc_info:
+            adapter.generate_background("sky", output_path=tmp_path / "background.png")
+        assert exc_info.value.retryable is True
+
+    def test_context_manager_closes_only_owned_client(self) -> None:
+        external_client = httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200))
+        )
+        with NanoBananaImageAdapter(api_key="test-key", client=external_client):
+            pass
+        assert not external_client.is_closed
+        external_client.close()
+
+        owned = NanoBananaImageAdapter(api_key="test-key")
+        with owned:
+            pass
+        assert owned._client is None
+
+
+class TestProceduralImageAdapter:
+    def test_generates_real_distinct_rgba_pose_pngs(self, tmp_path: Path) -> None:
+        adapter = ProceduralImageAdapter()
+        poses = ("idle", "wave", "wide", "jump")
+        manifest = adapter.generate_pose_sheet(
+            "Generic geometric character",
+            poses=poses,
+            output_dir=tmp_path / "poses",
+        )
+
+        assert isinstance(adapter, IImageGenStrategy)
+        assert tuple(manifest.pose_paths) == poses
+        assert manifest.metadata["backend"] == "procedural"
+        pose_bytes: list[bytes] = []
+        for pose in poses:
+            path = manifest.pose_paths[pose]
+            pose_bytes.append(path.read_bytes())
+            with Image.open(path) as image:
+                assert image.mode == "RGBA"
+                assert image.size == (384, 512)
+                assert image.getpixel((0, 0)) == (0, 0, 0, 0)
+                assert image.getchannel("A").getextrema() == (0, 255)
+        assert len(set(pose_bytes)) == len(poses)
+
+    def test_pose_generation_is_deterministic(self, tmp_path: Path) -> None:
+        adapter = ProceduralImageAdapter()
+        first = adapter.generate_pose_sheet(
+            "shape",
+            poses=("idle", "wave"),
+            output_dir=tmp_path / "first",
+        )
+        second = adapter.generate_pose_sheet(
+            "shape",
+            poses=("idle", "wave"),
+            output_dir=tmp_path / "second",
+        )
+        for pose in ("idle", "wave"):
+            assert first.pose_paths[pose].read_bytes() == second.pose_paths[pose].read_bytes()
+
+    def test_generates_layered_rgba_background(self, tmp_path: Path) -> None:
+        output_path = tmp_path / "nested" / "background.png"
+        result = ProceduralImageAdapter().generate_background(
+            "Soft layered landscape",
+            width=320,
+            height=180,
+            output_path=output_path,
+        )
+
+        assert result == output_path
+        with Image.open(output_path) as image:
+            assert image.mode == "RGBA"
+            assert image.size == (320, 180)
+            assert image.getchannel("A").getextrema() == (255, 255)
+            assert image.getpixel((0, 0)) != image.getpixel((0, 179))
+
+    @pytest.mark.parametrize(("width", "height"), [(0, 100), (100, 0), (-1, 100)])
+    def test_invalid_background_dimensions(
+        self,
+        width: int,
+        height: int,
+        tmp_path: Path,
+    ) -> None:
+        with pytest.raises(ValueError, match="dimensions"):
+            ProceduralImageAdapter().generate_background(
+                "sky",
+                width=width,
+                height=height,
+                output_path=tmp_path / "background.png",
+            )
