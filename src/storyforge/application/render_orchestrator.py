@@ -1,6 +1,7 @@
 """Application orchestration for voice, parallel rendering, and mastering."""
 from __future__ import annotations
 
+import threading
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from storyforge.domain.protocols import (
     RenderChunkResult,
     SynthesizedAudio,
 )
+
+_AudioJob = tuple[str, str, Path, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,14 +47,19 @@ class ParallelRenderOrchestrator:
         renderer: IRenderBackend,
         checkpoint_store: ICheckpointStore | None = None,
         max_workers: int = 4,
+        max_tts_concurrency: int = 8,
     ) -> None:
         if max_workers < 1:
             raise ValueError("max_workers must be at least 1")
+        if max_tts_concurrency < 1:
+            raise ValueError("max_tts_concurrency must be at least 1")
         self._tts = tts
         self._lipsync = lipsync
         self._renderer = renderer
         self._checkpoint_store = checkpoint_store
         self._max_workers = max_workers
+        self._max_tts_concurrency = max_tts_concurrency
+        self._tts_semaphore = threading.BoundedSemaphore(max_tts_concurrency)
 
     def render_episode(
         self,
@@ -69,9 +77,10 @@ class ParallelRenderOrchestrator:
         episode_ir = context.episode_ir
         scenes = self._collect_scenes(episode_ir)
         try:
-            audio_results = self._synthesize_dialogue(scenes, episode_ir.title, work_dir)
-            total_visemes = sum(
-                len(self._lipsync.extract_visemes(audio.audio_path)) for audio in audio_results
+            audio_results, total_visemes = self._synthesize_dialogue(
+                scenes,
+                episode_ir.title,
+                work_dir,
             )
             master_audio_path = work_dir / "master_audio.wav"
             self._concatenate_wavs(
@@ -114,31 +123,40 @@ class ParallelRenderOrchestrator:
         scenes: tuple[SceneIR, ...],
         episode_title: str,
         work_dir: Path,
-    ) -> tuple[SynthesizedAudio, ...]:
+    ) -> tuple[tuple[SynthesizedAudio, ...], int]:
         audio_dir = work_dir / "audio"
         audio_dir.mkdir(parents=True, exist_ok=True)
-        results: list[SynthesizedAudio] = []
+        jobs: list[_AudioJob] = []
         for scene in scenes:
             for shot in scene.shots:
                 for index, line in enumerate(shot.dialogue):
                     output_path = audio_dir / f"{scene.scene_id}_{shot.shot_id}_{index}.wav"
-                    results.append(
-                        self._tts.synthesize_dialogue(
-                            line.text,
-                            voice_id=line.speaker_id,
-                            output_path=output_path,
-                            emotion=line.emotion,
-                        )
-                    )
-        if not results:
-            results.append(
-                self._tts.synthesize_dialogue(
+                    jobs.append((line.text, line.speaker_id, output_path, line.emotion))
+        if not jobs:
+            jobs.append(
+                (
                     episode_title,
-                    voice_id="narrator",
-                    output_path=audio_dir / "fallback_narration.wav",
+                    "narrator",
+                    audio_dir / "fallback_narration.wav",
+                    "neutral",
                 )
             )
-        return tuple(results)
+        with ThreadPoolExecutor(max_workers=self._max_tts_concurrency) as executor:
+            futures = [executor.submit(self._run_audio_job, job) for job in jobs]
+            completed = tuple(future.result() for future in futures)
+        return tuple(item[0] for item in completed), sum(item[1] for item in completed)
+
+    def _run_audio_job(self, job: _AudioJob) -> tuple[SynthesizedAudio, int]:
+        text, voice_id, output_path, emotion = job
+        with self._tts_semaphore:
+            audio = self._tts.synthesize_dialogue(
+                text,
+                voice_id=voice_id,
+                output_path=output_path,
+                emotion=emotion,
+            )
+            viseme_count = len(self._lipsync.extract_visemes(audio.audio_path))
+        return audio, viseme_count
 
     def _concatenate_wavs(
         self,

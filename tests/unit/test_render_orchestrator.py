@@ -18,7 +18,12 @@ from storyforge.domain.ir import (
     SceneIR,
     ShotIR,
 )
-from storyforge.domain.protocols import IRenderBackend, RenderChunkResult
+from storyforge.domain.protocols import (
+    IRenderBackend,
+    ITTSProvider,
+    RenderChunkResult,
+    SynthesizedAudio,
+)
 from storyforge.infrastructure.checkpoint_store import SQLiteCheckpointCaretaker
 from storyforge.infrastructure.lipsync_adapters import HeuristicLipSyncAdapter
 from storyforge.infrastructure.voice_adapters import SilentWavTTSAdapter
@@ -45,10 +50,14 @@ def _scene(scene_id: str, shot_id: str, dialogue_texts: tuple[str, ...]) -> Scen
     )
 
 
-def _episode_ir(*, with_dialogue: bool = True) -> EpisodeIR:
-    first_texts = ("first", "second") if with_dialogue else ()
-    second_texts = ("third",) if with_dialogue else ()
-    third_texts = ("fourth",) if with_dialogue else ()
+def _episode_ir(
+    *,
+    with_dialogue: bool = True,
+    texts: tuple[str, str, str, str] = ("first", "second", "third", "fourth"),
+) -> EpisodeIR:
+    first_texts = texts[:2] if with_dialogue else ()
+    second_texts = texts[2:3] if with_dialogue else ()
+    third_texts = texts[3:4] if with_dialogue else ()
     return EpisodeIR(
         episode_id="episode-1",
         title="Offline Episode",
@@ -147,6 +156,43 @@ class FakeRenderBackend(IRenderBackend):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(b"master-video")
         return output_path
+
+
+class DelayedTTSAdapter(ITTSProvider):
+    """Offline TTS wrapper that forces dialogue jobs to finish out of order."""
+
+    def __init__(self) -> None:
+        self._inner = SilentWavTTSAdapter()
+        self._lock = threading.Lock()
+        self._active = 0
+        self.max_active = 0
+        self.completion_order: list[str] = []
+
+    def synthesize_dialogue(
+        self,
+        text: str,
+        *,
+        voice_id: str,
+        output_path: Path,
+        emotion: str = "neutral",
+    ) -> SynthesizedAudio:
+        with self._lock:
+            self._active += 1
+            self.max_active = max(self.max_active, self._active)
+        try:
+            time.sleep(0.08 if text == "first" else 0.01)
+            result = self._inner.synthesize_dialogue(
+                text,
+                voice_id=voice_id,
+                output_path=output_path,
+                emotion=emotion,
+            )
+            with self._lock:
+                self.completion_order.append(text)
+            return result
+        finally:
+            with self._lock:
+                self._active -= 1
 
 
 class TestParallelRenderOrchestrator:
@@ -270,6 +316,50 @@ class TestParallelRenderOrchestrator:
         assert fallback_path.is_file()
         assert result.master_audio_path.read_bytes() == fallback_path.read_bytes()
         assert result.total_visemes == 7
+
+    def test_concurrent_tts_preserves_dialogue_audio_order(self, tmp_path: Path) -> None:
+        context = _approved_context(
+            _episode_ir(texts=("first", "bbbbbbbbbb", "third", "fourth"))
+        )
+        tts = DelayedTTSAdapter()
+        work_dir = tmp_path / "work"
+        orchestrator = ParallelRenderOrchestrator(
+            tts=tts,
+            lipsync=HeuristicLipSyncAdapter(),
+            renderer=FakeRenderBackend(),
+            max_tts_concurrency=3,
+        )
+
+        result = orchestrator.render_episode(
+            context,
+            work_dir=work_dir,
+            output_video_path=tmp_path / "episode.mp4",
+        )
+
+        audio_paths = tuple(
+            work_dir / "audio" / filename
+            for filename in (
+                "scene-a_shot-a1_0.wav",
+                "scene-a_shot-a1_1.wav",
+                "scene-b_shot-b1_0.wav",
+                "scene-c_shot-c1_0.wav",
+            )
+        )
+        expected_frames = b"".join(_read_wav_frames(path) for path in audio_paths)
+        assert _read_wav_frames(result.master_audio_path) == expected_frames
+        assert tts.max_active >= 2
+        assert tts.completion_order[0] != "first"
+        assert result.total_visemes == 20
+
+    @pytest.mark.parametrize("max_tts_concurrency", [0, -1])
+    def test_invalid_max_tts_concurrency(self, max_tts_concurrency: int) -> None:
+        with pytest.raises(ValueError, match="max_tts_concurrency"):
+            ParallelRenderOrchestrator(
+                tts=SilentWavTTSAdapter(),
+                lipsync=HeuristicLipSyncAdapter(),
+                renderer=FakeRenderBackend(),
+                max_tts_concurrency=max_tts_concurrency,
+            )
 
     @pytest.mark.parametrize("max_workers", [0, -1])
     def test_invalid_max_workers(self, max_workers: int) -> None:

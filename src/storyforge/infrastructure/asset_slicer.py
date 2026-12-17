@@ -6,6 +6,7 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 
+import numpy as np
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -51,17 +52,12 @@ class AssetAutoSlicer:
         if rgba.width == 0 or rgba.height == 0:
             return rgba
 
-        pixels = bytearray(rgba.tobytes())
-        background_rgb = pixels[:3]
-        tolerance_squared = tolerance * tolerance
-        for index in range(0, len(pixels), 4):
-            distance_squared = sum(
-                (pixels[index + channel] - background_rgb[channel]) ** 2
-                for channel in range(3)
-            )
-            if distance_squared <= tolerance_squared:
-                pixels[index + 3] = 0
-        return Image.frombytes("RGBA", rgba.size, bytes(pixels))
+        arr = np.array(rgba, copy=True)
+        bg_rgb = arr[0, 0, :3].astype(np.int32)
+        diff = arr[:, :, :3].astype(np.int32) - bg_rgb
+        dist_sq = np.sum(diff * diff, axis=-1)
+        arr[dist_sq <= tolerance * tolerance, 3] = 0
+        return Image.fromarray(arr, mode="RGBA")
 
     def slice_pose_grid(
         self,
