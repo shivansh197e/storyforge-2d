@@ -48,7 +48,10 @@ class _BaseLLMAdapter(ILLMProvider):
     def _make_request(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Make HTTP request with error mapping."""
         headers = self._build_headers()
-        assert self._client is not None, "HTTP client not initialized"
+        if self._client is None:
+            raise StudioPluginError(
+                "HTTP client is closed.", provider=self._provider_name, retryable=False
+            )
         try:
             response = self._client.post(self._base_url, json=payload, headers=headers)
             response.raise_for_status()

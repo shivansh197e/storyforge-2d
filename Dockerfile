@@ -9,7 +9,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ ./src/
-RUN uv sync --extra studio
+RUN uv sync --frozen --no-dev --extra studio
 
 COPY packs/public/ ./packs/public/
 COPY schemas/ ./schemas/

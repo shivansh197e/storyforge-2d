@@ -319,6 +319,17 @@ class TestNanoBananaImageAdapter:
             pass
         assert owned._client is None
 
+    def test_closed_client_raises_plugin_error_instead_of_assertion(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        adapter = NanoBananaImageAdapter(api_key="test-key")
+        adapter.close()
+
+        with pytest.raises(StudioPluginError, match="HTTP client is closed") as exc_info:
+            adapter.generate_background("sky", output_path=tmp_path / "background.png")
+        assert exc_info.value.retryable is False
+
 
 class TestProceduralImageAdapter:
     def test_generates_real_distinct_rgba_pose_pngs(self, tmp_path: Path) -> None:

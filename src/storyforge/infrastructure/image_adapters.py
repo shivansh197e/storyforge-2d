@@ -163,7 +163,10 @@ class NanoBananaImageAdapter(IImageGenStrategy):
         }.get(image_path.suffix.lower(), "image/png")
 
     def _make_request(self, payload: dict[str, Any]) -> dict[str, Any]:
-        assert self._client is not None, "HTTP client not initialized"
+        if self._client is None:
+            raise StudioPluginError(
+                "HTTP client is closed.", provider=self._PROVIDER, retryable=False
+            )
         try:
             response = self._client.post(
                 self._base_url,

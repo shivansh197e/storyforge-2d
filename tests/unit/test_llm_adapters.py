@@ -491,6 +491,14 @@ class TestNemotronLLMAdapter:
         # Client should be closed after exiting context
         assert adapter._client is None or adapter._client.is_closed
 
+    def test_closed_client_raises_plugin_error_instead_of_assertion(self) -> None:
+        adapter = GeminiLLMAdapter(api_key="test-key")
+        adapter.close()
+
+        with pytest.raises(StudioPluginError, match="HTTP client is closed") as exc_info:
+            adapter.format_story_to_script("story")
+        assert exc_info.value.retryable is False
+
     def test_context_manager_does_not_close_external_client(self) -> None:
         """Context manager does not close client when adapter doesn't own it."""
         transport = MockTransport(_gemini_success_response("test"))

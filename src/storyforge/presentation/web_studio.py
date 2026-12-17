@@ -1,5 +1,6 @@
 """Local FastAPI web studio using JSON APIs and a dependency-free HTML UI."""
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated
 
@@ -44,11 +45,11 @@ _STUDIO_HTML = """<!doctype html>
   <label>Episode ID <input id="episode-id" value="ep01"></label>
   <label for="raw-story">Raw story</label>
   <textarea id="raw-story">A generic hero follows a paper trail home.</textarea>
-  <button onclick="draftStory()">Draft</button>
+  <button onclick="run(draftStory)">Draft</button>
   <label for="script">HITL script (edit before approval)</label>
   <textarea id="script"></textarea>
-  <button onclick="approveScript()">Approve &amp; Compile</button>
-  <button onclick="renderEpisode()">Render MP4</button>
+  <button onclick="run(approveScript)">Approve &amp; Compile</button>
+  <button onclick="run(renderEpisode)">Render MP4</button>
   <p id="status" role="status">Ready.</p>
   <video id="video" controls></video>
 <script>
@@ -83,7 +84,7 @@ async function approveScript() {
 async function renderEpisode() {
   const data = await api("render");
   show(data);
-  byId("video").src = data.video_url;
+  byId("video").src = `${data.video_url}?t=${Date.now()}`;
   byId("video").load();
 }
 </script>
@@ -100,18 +101,18 @@ def create_studio_app(
     work_dir: Path = Path(".storyforge"),
     *,
     facade_factory: Callable[
-        [Path], tuple[StudioEngineFacade, SQLiteCheckpointCaretaker]
+        [Path], tuple[StudioEngineFacade, SQLiteCheckpointCaretaker | ExitStack]
     ] = create_offline_facade,
 ) -> FastAPI:
     """Create a local-only web UI backed by a fresh facade per request."""
     app = FastAPI(title="StoryForge 2D Studio")
 
     def facade_dependency() -> Iterator[StudioEngineFacade]:
-        facade, store = facade_factory(work_dir)
+        facade, closer = facade_factory(work_dir)
         try:
             yield facade
         finally:
-            store.close()
+            closer.close()
 
     @app.exception_handler(StudioPluginError)
     async def handle_plugin_error(_request: Request, error: StudioPluginError) -> JSONResponse:

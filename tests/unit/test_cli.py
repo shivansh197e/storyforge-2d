@@ -145,6 +145,60 @@ def test_cli_missing_episode_status_exits_one(
     assert "Episode checkpoint not found: missing" in result.output
 
 
+def test_cli_live_flag_selects_live_factory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[Path] = []
+
+    def live_with_fake_renderer(work_dir: Path):
+        calls.append(work_dir)
+        return create_offline_facade(
+            work_dir,
+            width=320,
+            height=180,
+            renderer_override=FakeRenderBackend(),
+        )
+
+    monkeypatch.setattr(cli, "create_live_facade", live_with_fake_renderer)
+    story_file = tmp_path / "story.txt"
+    story_file.write_text("A generic story.", encoding="utf-8")
+    work_dir = tmp_path / "studio"
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "draft",
+            str(story_file),
+            "--episode-id",
+            "live-episode",
+            "--work-dir",
+            str(work_dir),
+            "--live",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert calls == [work_dir]
+
+
+@pytest.mark.parametrize("episode_id", ["", "../secret", "nested/id", "nested\\secret"])
+def test_cli_rejects_unsafe_episode_ids(episode_id: str, tmp_path: Path) -> None:
+    result = runner.invoke(
+        cli.app,
+        [
+            "status",
+            "--episode-id",
+            episode_id,
+            "--work-dir",
+            str(tmp_path / "studio"),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "Unsafe episode_id" in result.output
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 def test_real_storyforge_demo_smoke(tmp_path: Path) -> None:
     output_dir = tmp_path / "demo"

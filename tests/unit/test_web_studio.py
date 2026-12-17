@@ -63,6 +63,10 @@ def test_web_studio_full_workflow_and_error_mapping(tmp_path: Path) -> None:
     assert "StoryForge 2D Studio" in index.text
     assert "fetch(" in index.text
     assert "<video" in index.text
+    assert 'onclick="run(draftStory)"' in index.text
+    assert 'onclick="run(approveScript)"' in index.text
+    assert 'onclick="run(renderEpisode)"' in index.text
+    assert "?t=${Date.now()}" in index.text
 
     drafted = client.post(
         "/api/episodes/ep-web/draft",
@@ -106,18 +110,31 @@ def test_web_studio_full_workflow_and_error_mapping(tmp_path: Path) -> None:
     assert traversal.status_code == 400
 
 
-def test_live_facade_selects_models_from_environment_without_network(
+def test_live_facade_loads_dotenv_preserves_shell_and_closes_http_clients(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path(".env").write_text(
+        "# test configuration\n"
+        "STORYFORGE_LLM_PROVIDER=gemini\n"
+        "STORYFORGE_LLM_MODEL=test-nemotron-model\n"
+        "STORYFORGE_TTS_MODEL=test-tts-model\n"
+        "NVIDIA_API_KEY=test-nvidia-key\n"
+        "GEMINI_API_KEY=test-gemini-key\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("STORYFORGE_LLM_PROVIDER", "nemotron")
-    monkeypatch.setenv("STORYFORGE_LLM_MODEL", "test-nemotron-model")
-    monkeypatch.setenv("STORYFORGE_TTS_MODEL", "test-tts-model")
-    monkeypatch.setenv("NVIDIA_API_KEY", "test-nvidia-key")
-    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    for name in (
+        "STORYFORGE_LLM_MODEL",
+        "STORYFORGE_TTS_MODEL",
+        "NVIDIA_API_KEY",
+        "GEMINI_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(factory.shutil, "which", lambda _name: None)
 
-    facade, store = create_live_facade(
+    facade, closer = create_live_facade(
         tmp_path / "live",
         renderer_override=FakeRenderBackend(),
     )
@@ -132,6 +149,6 @@ def test_live_facade_selects_models_from_environment_without_network(
         assert "/models/test-tts-model:generateContent" in tts._base_url
         assert isinstance(facade._render_orchestrator._lipsync, HeuristicLipSyncAdapter)
     finally:
-        llm.close()
-        tts.close()
-        store.close()
+        closer.close()
+    assert llm._client is None
+    assert tts._client is None

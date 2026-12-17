@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from contextlib import ExitStack
 from pathlib import Path
 
 from storyforge.application.render_orchestrator import ParallelRenderOrchestrator
@@ -21,6 +22,18 @@ from storyforge.infrastructure.lipsync_adapters import (
 from storyforge.infrastructure.llm_adapters import GeminiLLMAdapter, NemotronLLMAdapter
 from storyforge.infrastructure.render_cache import ContentAddressedRenderProxy
 from storyforge.infrastructure.voice_adapters import GeminiTTSAdapter, SilentWavTTSAdapter
+
+
+def _load_dotenv(env_path: Path = Path(".env")) -> None:
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip():
+            os.environ.setdefault(key.strip(), value.strip())
 
 
 class OfflineDemoLLMProvider(ILLMProvider):
@@ -149,56 +162,65 @@ def create_live_facade(
     *,
     assets_dir: Path | None = None,
     renderer_override: IRenderBackend | None = None,
-) -> tuple[StudioEngineFacade, SQLiteCheckpointCaretaker]:
+) -> tuple[StudioEngineFacade, ExitStack]:
     """Wire environment-selected hosted LLM/TTS providers for live rendering."""
-    provider_name = os.getenv("STORYFORGE_LLM_PROVIDER", "gemini").strip().lower()
-    llm_model = os.getenv("STORYFORGE_LLM_MODEL")
-    llm: ILLMProvider
-    if provider_name == "nemotron":
-        llm = (
-            NemotronLLMAdapter(model=llm_model)
-            if llm_model
-            else NemotronLLMAdapter()
-        )
-    elif provider_name == "gemini":
-        llm = GeminiLLMAdapter(model=llm_model) if llm_model else GeminiLLMAdapter()
-    else:
-        raise ValueError(f"Unsupported LLM provider: {provider_name}")
+    _load_dotenv()
+    stack = ExitStack()
+    try:
+        store = SQLiteCheckpointCaretaker(work_dir / "checkpoints.db")
+        stack.callback(store.close)
+        provider_name = os.getenv("STORYFORGE_LLM_PROVIDER", "gemini").strip().lower()
+        llm_model = os.getenv("STORYFORGE_LLM_MODEL")
+        llm: GeminiLLMAdapter | NemotronLLMAdapter
+        if provider_name == "nemotron":
+            llm = (
+                NemotronLLMAdapter(model=llm_model)
+                if llm_model
+                else NemotronLLMAdapter()
+            )
+        elif provider_name == "gemini":
+            llm = GeminiLLMAdapter(model=llm_model) if llm_model else GeminiLLMAdapter()
+        else:
+            raise ValueError(f"Unsupported LLM provider: {provider_name}")
+        stack.callback(llm.close)
 
-    tts_model = os.getenv("STORYFORGE_TTS_MODEL")
-    tts = GeminiTTSAdapter(model=tts_model) if tts_model else GeminiTTSAdapter()
-    lipsync: ILipSyncEngine = (
-        RhubarbLipSyncAdapter()
-        if shutil.which("rhubarb") is not None
-        else HeuristicLipSyncAdapter()
-    )
-    resolved_assets = assets_dir or work_dir / "assets"
-    renderer: IRenderBackend
-    if renderer_override is not None:
-        renderer = renderer_override
-    else:
-        renderer = ContentAddressedRenderProxy(
-            inner=PythonFFmpegRenderer(
+        tts_model = os.getenv("STORYFORGE_TTS_MODEL")
+        tts = GeminiTTSAdapter(model=tts_model) if tts_model else GeminiTTSAdapter()
+        stack.callback(tts.close)
+        lipsync: ILipSyncEngine = (
+            RhubarbLipSyncAdapter()
+            if shutil.which("rhubarb") is not None
+            else HeuristicLipSyncAdapter()
+        )
+        resolved_assets = assets_dir or work_dir / "assets"
+        renderer: IRenderBackend
+        if renderer_override is not None:
+            renderer = renderer_override
+        else:
+            renderer = ContentAddressedRenderProxy(
+                inner=PythonFFmpegRenderer(
+                    assets_dir=resolved_assets,
+                    video_codec=detect_best_video_codec(),
+                ),
+                cache_dir=work_dir / "render_cache",
                 assets_dir=resolved_assets,
-                video_codec=detect_best_video_codec(),
-            ),
-            cache_dir=work_dir / "render_cache",
-            assets_dir=resolved_assets,
-        )
+            )
 
-    store = SQLiteCheckpointCaretaker(work_dir / "checkpoints.db")
-    llm_proxy = CachingRetryLLMProxy(inner=llm, cache_dir=work_dir / "llm_cache")
-    story_pipeline = StoryPipeline(llm=llm_proxy, checkpoint_store=store)
-    render_orchestrator = ParallelRenderOrchestrator(
-        tts=tts,
-        lipsync=lipsync,
-        renderer=renderer,
-        checkpoint_store=store,
-    )
-    facade = StudioEngineFacade(
-        story_pipeline=story_pipeline,
-        render_orchestrator=render_orchestrator,
-        checkpoint_store=store,
-        work_dir=work_dir,
-    )
-    return facade, store
+        llm_proxy = CachingRetryLLMProxy(inner=llm, cache_dir=work_dir / "llm_cache")
+        story_pipeline = StoryPipeline(llm=llm_proxy, checkpoint_store=store)
+        render_orchestrator = ParallelRenderOrchestrator(
+            tts=tts,
+            lipsync=lipsync,
+            renderer=renderer,
+            checkpoint_store=store,
+        )
+        facade = StudioEngineFacade(
+            story_pipeline=story_pipeline,
+            render_orchestrator=render_orchestrator,
+            checkpoint_store=store,
+            work_dir=work_dir,
+        )
+        return facade, stack
+    except Exception:
+        stack.close()
+        raise

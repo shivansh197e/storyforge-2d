@@ -9,7 +9,7 @@ from rich.console import Console
 from rich.table import Table
 
 from storyforge.domain.errors import StudioPluginError
-from storyforge.presentation.factory import create_offline_facade
+from storyforge.presentation.factory import create_live_facade, create_offline_facade
 
 app = typer.Typer(
     name="storyforge",
@@ -20,6 +20,11 @@ console = Console()
 
 def _print_error(error: StudioPluginError | FileNotFoundError) -> None:
     console.print(f"[bold red]Error:[/bold red] {error}")
+
+
+def _validate_episode_id(episode_id: str) -> None:
+    if not episode_id or any(token in episode_id for token in ("..", "/", "\\")):
+        raise StudioPluginError("Unsafe episode_id", provider="cli", retryable=False)
 
 
 @app.command()
@@ -73,10 +78,13 @@ def draft(
     episode_id: str = typer.Option("ep01", "--episode-id"),
     target_minutes: int = 15,
     work_dir: Path = typer.Option(Path(".storyforge"), "--work-dir"),
+    live: bool = typer.Option(False, "--live", help="Use hosted LLM/TTS providers from .env"),
 ) -> None:
     """Draft a formatted script from a UTF-8 story file."""
-    facade, store = create_offline_facade(work_dir)
+    facade_factory = create_live_facade if live else create_offline_facade
+    facade, closer = facade_factory(work_dir)
     try:
+        _validate_episode_id(episode_id)
         raw_story = story_file.read_text(encoding="utf-8")
         result = facade.draft_story(
             episode_id=episode_id,
@@ -90,7 +98,7 @@ def draft(
         _print_error(err)
         raise typer.Exit(code=1) from err
     finally:
-        store.close()
+        closer.close()
 
 
 @app.command()
@@ -100,10 +108,13 @@ def approve(
     approver: str = typer.Option("creator", "--approver"),
     style_pack: str = typer.Option("pebble-chibi", "--style-pack"),
     work_dir: Path = typer.Option(Path(".storyforge"), "--work-dir"),
+    live: bool = typer.Option(False, "--live", help="Use hosted LLM/TTS providers from .env"),
 ) -> None:
     """Approve an edited script and compile its episode IR."""
-    facade, store = create_offline_facade(work_dir)
+    facade_factory = create_live_facade if live else create_offline_facade
+    facade, closer = facade_factory(work_dir)
     try:
+        _validate_episode_id(episode_id)
         edited_script = script_file.read_text(encoding="utf-8")
         result = facade.approve_and_compile(
             episode_id=episode_id,
@@ -121,7 +132,7 @@ def approve(
         _print_error(err)
         raise typer.Exit(code=1) from err
     finally:
-        store.close()
+        closer.close()
 
 
 @app.command()
@@ -129,10 +140,13 @@ def render(
     episode_id: str = typer.Option("ep01", "--episode-id"),
     output: Path = typer.Option(Path("episode.mp4"), "--output"),
     work_dir: Path = typer.Option(Path(".storyforge"), "--work-dir"),
+    live: bool = typer.Option(False, "--live", help="Use hosted LLM/TTS providers from .env"),
 ) -> None:
     """Render and master a compiled episode."""
-    facade, store = create_offline_facade(work_dir)
+    facade_factory = create_live_facade if live else create_offline_facade
+    facade, closer = facade_factory(work_dir)
     try:
+        _validate_episode_id(episode_id)
         result = facade.render_episode(
             episode_id=episode_id,
             output_video_path=output,
@@ -142,17 +156,20 @@ def render(
         _print_error(err)
         raise typer.Exit(code=1) from err
     finally:
-        store.close()
+        closer.close()
 
 
 @app.command()
 def status(
     episode_id: str = typer.Option("ep01", "--episode-id"),
     work_dir: Path = typer.Option(Path(".storyforge"), "--work-dir"),
+    live: bool = typer.Option(False, "--live", help="Use hosted LLM/TTS providers from .env"),
 ) -> None:
     """Print episode state and lifecycle transition history."""
-    facade, store = create_offline_facade(work_dir)
+    facade_factory = create_live_facade if live else create_offline_facade
+    facade, closer = facade_factory(work_dir)
     try:
+        _validate_episode_id(episode_id)
         status_data = facade.get_status(episode_id)
         console.print(f"State: [green]{status_data['state']}[/green]")
         console.print(f"History: {status_data['history']}")
@@ -160,7 +177,7 @@ def status(
         _print_error(err)
         raise typer.Exit(code=1) from err
     finally:
-        store.close()
+        closer.close()
 
 
 @app.command()
@@ -168,10 +185,13 @@ def studio(
     host: str = "127.0.0.1",
     port: int = 8000,
     work_dir: Path = typer.Option(Path(".storyforge"), "--work-dir"),
+    live: bool = typer.Option(False, "--live", help="Use hosted LLM/TTS providers from .env"),
 ) -> None:
     """Launch the local FastAPI web studio."""
     import uvicorn
 
     from storyforge.presentation.web_studio import create_studio_app
 
-    uvicorn.run(create_studio_app(work_dir=work_dir), host=host, port=port)
+    facade_factory = create_live_facade if live else create_offline_facade
+    app = create_studio_app(work_dir=work_dir, facade_factory=facade_factory)
+    uvicorn.run(app, host=host, port=port)
