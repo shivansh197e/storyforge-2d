@@ -152,7 +152,7 @@ class TestPythonFFmpegRenderer:
             str((assets_dir / "hero.png").resolve()),
         ]
         filter_graph = command[command.index("-filter_complex") + 1]
-        assert "[bg][1:v]overlay=0:0[vout]" in filter_graph
+        assert "[bg][1:v]overlay=(W-w)/2:H-h+abs(sin(t*6))*8[vout]" in filter_graph
         assert command[command.index("-map") + 1] == "[vout]"
 
     def test_render_without_safe_existing_pose_maps_background(self, tmp_path: Path) -> None:

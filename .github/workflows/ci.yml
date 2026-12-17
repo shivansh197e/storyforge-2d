@@ -24,7 +24,7 @@ jobs:
           python-version: "3.11"
 
       - name: Sync dependencies
-        run: uv sync --extra dev
+        run: uv sync --extra dev --extra studio
 
       - name: Private hygiene check
         run: uv run python scripts/check_private_hygiene.py

@@ -127,8 +127,8 @@ class FFmpegFilterGraphBuilder:
         base_label: str,
         overlay_label: str,
         output_label: str | None = None,
-        x: int = 0,
-        y: int = 0,
+        x: int | str = 0,
+        y: int | str = 0,
     ) -> FFmpegFilterGraphBuilder:
         """Add overlay on top of base video."""
         out = output_label or self._next_label()

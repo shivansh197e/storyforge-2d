@@ -94,14 +94,14 @@ class TestGeminiTTSAdapter:
         assert request.headers["x-goog-api-key"] == "test-key"
         assert request.headers["Content-Type"] == "application/json"
         assert request.url.path.endswith(
-            "/models/gemini-2.5-flash-preview-tts:generateContent"
+            "/models/gemini-3.8-flash-tts:generateContent"
         )
         payload = json.loads(request.content)
         assert payload == {
             "contents": [
                 {
                     "role": "user",
-                    "parts": [{"text": "[emotion: hopeful] A line of dialogue"}],
+                    "parts": [{"text": "A line of dialogue"}],
                 }
             ],
             "generationConfig": {

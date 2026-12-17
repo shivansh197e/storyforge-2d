@@ -25,7 +25,7 @@ class GeminiTTSAdapter(ITTSProvider):
         self,
         api_key: str | None = None,
         *,
-        model: str = "gemini-2.5-flash-preview-tts",
+        model: str = "gemini-3.8-flash-tts",
         env_var: str = "GEMINI_API_KEY",
         sample_rate: int = 24000,
         client: httpx.Client | None = None,
@@ -60,7 +60,7 @@ class GeminiTTSAdapter(ITTSProvider):
             raise ValueError("Dialogue text cannot be empty")
         payload: dict[str, Any] = {
             "contents": [
-                {"role": "user", "parts": [{"text": f"[emotion: {emotion}] {text}"}]}
+                {"role": "user", "parts": [{"text": text}]}
             ],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],

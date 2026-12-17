@@ -99,7 +99,7 @@ class TestNanoBananaImageAdapter:
         assert requests[0].headers["x-goog-api-key"] == "test-key"
         assert requests[0].headers["Content-Type"] == "application/json"
         assert requests[0].url.path.endswith(
-            "/models/gemini-2.5-flash-image:generateContent"
+            "/models/gemini-nano-banana-3:generateContent"
         )
         payload = json.loads(requests[0].content)
         assert "idle" in payload["contents"][0]["parts"][0]["text"]

@@ -179,7 +179,7 @@ class GeminiLLMAdapter(_BaseLLMAdapter):
         self,
         api_key: str | None = None,
         *,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-4-hydrogen",
         client: httpx.Client | None = None,
     ) -> None:
         super().__init__(

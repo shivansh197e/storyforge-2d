@@ -17,40 +17,33 @@ class EpisodeState(ABC):
         """State name identifier."""
         ...
 
-    @abstractmethod
     def approve(self, context: EpisodeContext, approver: str) -> None:
-        """Transition to APPROVED state."""
-        ...
+        """Transition to APPROVED state when supported."""
+        self._raise_invalid(context, "approve")
 
-    @abstractmethod
     def reject_to_draft(self, context: EpisodeContext) -> None:
-        """Transition back to DRAFT state."""
-        ...
+        """Transition back to DRAFT state when supported."""
+        self._raise_invalid(context, "reject_to_draft")
 
-    @abstractmethod
     def mark_voiced(self, context: EpisodeContext) -> None:
-        """Transition to VOICED state."""
-        ...
+        """Transition to VOICED state when supported."""
+        self._raise_invalid(context, "mark_voiced")
 
-    @abstractmethod
     def mark_rendered(self, context: EpisodeContext) -> None:
-        """Transition to RENDERED state."""
-        ...
+        """Transition to RENDERED state when supported."""
+        self._raise_invalid(context, "mark_rendered")
 
-    @abstractmethod
     def mark_mastered(self, context: EpisodeContext) -> None:
-        """Transition to MASTERED state."""
-        ...
+        """Transition to MASTERED state when supported."""
+        self._raise_invalid(context, "mark_mastered")
 
-    @abstractmethod
     def fail(self, context: EpisodeContext, reason: str) -> None:
-        """Transition to FAILED state."""
-        ...
+        """Transition to FAILED state when supported."""
+        self._raise_invalid(context, "fail")
 
-    @abstractmethod
     def retry_to_draft(self, context: EpisodeContext) -> None:
-        """Transition from FAILED back to DRAFT state."""
-        ...
+        """Transition from FAILED back to DRAFT state when supported."""
+        self._raise_invalid(context, "retry_to_draft")
 
     def _transition(self, context: EpisodeContext, new_state: EpisodeState) -> None:
         """Perform state transition and record history."""
@@ -82,18 +75,6 @@ class DraftState(EpisodeState):
         context.approved_by = approver.strip()
         self._transition(context, ApprovedState())
 
-    def reject_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "reject_to_draft")
-
-    def mark_voiced(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_voiced")
-
-    def mark_rendered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_rendered")
-
-    def mark_mastered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_mastered")
-
     def fail(self, context: EpisodeContext, reason: str) -> None:
         if not reason or not reason.strip():
             raise InvalidStateTransitionError(
@@ -103,9 +84,6 @@ class DraftState(EpisodeState):
             )
         context.failure_reason = reason.strip()
         self._transition(context, FailedState())
-
-    def retry_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "retry_to_draft")
 
 
 class ApprovedState(EpisodeState):
@@ -115,21 +93,12 @@ class ApprovedState(EpisodeState):
     def name(self) -> str:
         return "APPROVED"
 
-    def approve(self, context: EpisodeContext, approver: str) -> None:
-        self._raise_invalid(context, "approve")
-
     def reject_to_draft(self, context: EpisodeContext) -> None:
         context.approved_by = None
         self._transition(context, DraftState())
 
     def mark_voiced(self, context: EpisodeContext) -> None:
         self._transition(context, VoicedState())
-
-    def mark_rendered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_rendered")
-
-    def mark_mastered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_mastered")
 
     def fail(self, context: EpisodeContext, reason: str) -> None:
         if not reason or not reason.strip():
@@ -140,9 +109,6 @@ class ApprovedState(EpisodeState):
             )
         context.failure_reason = reason.strip()
         self._transition(context, FailedState())
-
-    def retry_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "retry_to_draft")
 
 
 class VoicedState(EpisodeState):
@@ -152,20 +118,8 @@ class VoicedState(EpisodeState):
     def name(self) -> str:
         return "VOICED"
 
-    def approve(self, context: EpisodeContext, approver: str) -> None:
-        self._raise_invalid(context, "approve")
-
-    def reject_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "reject_to_draft")
-
-    def mark_voiced(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_voiced")
-
     def mark_rendered(self, context: EpisodeContext) -> None:
         self._transition(context, RenderedState())
-
-    def mark_mastered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_mastered")
 
     def fail(self, context: EpisodeContext, reason: str) -> None:
         if not reason or not reason.strip():
@@ -177,9 +131,6 @@ class VoicedState(EpisodeState):
         context.failure_reason = reason.strip()
         self._transition(context, FailedState())
 
-    def retry_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "retry_to_draft")
-
 
 class RenderedState(EpisodeState):
     """RENDERED - Video chunks rendered, ready for mastering."""
@@ -187,18 +138,6 @@ class RenderedState(EpisodeState):
     @property
     def name(self) -> str:
         return "RENDERED"
-
-    def approve(self, context: EpisodeContext, approver: str) -> None:
-        self._raise_invalid(context, "approve")
-
-    def reject_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "reject_to_draft")
-
-    def mark_voiced(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_voiced")
-
-    def mark_rendered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_rendered")
 
     def mark_mastered(self, context: EpisodeContext) -> None:
         self._transition(context, MasteredState())
@@ -213,9 +152,6 @@ class RenderedState(EpisodeState):
         context.failure_reason = reason.strip()
         self._transition(context, FailedState())
 
-    def retry_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "retry_to_draft")
-
 
 class MasteredState(EpisodeState):
     """MASTERED - Terminal state, episode fully produced."""
@@ -224,27 +160,6 @@ class MasteredState(EpisodeState):
     def name(self) -> str:
         return "MASTERED"
 
-    def approve(self, context: EpisodeContext, approver: str) -> None:
-        self._raise_invalid(context, "approve")
-
-    def reject_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "reject_to_draft")
-
-    def mark_voiced(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_voiced")
-
-    def mark_rendered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_rendered")
-
-    def mark_mastered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_mastered")
-
-    def fail(self, context: EpisodeContext, reason: str) -> None:
-        self._raise_invalid(context, "fail")
-
-    def retry_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "retry_to_draft")
-
 
 class FailedState(EpisodeState):
     """FAILED - Episode production failed, can retry to draft."""
@@ -252,24 +167,6 @@ class FailedState(EpisodeState):
     @property
     def name(self) -> str:
         return "FAILED"
-
-    def approve(self, context: EpisodeContext, approver: str) -> None:
-        self._raise_invalid(context, "approve")
-
-    def reject_to_draft(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "reject_to_draft")
-
-    def mark_voiced(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_voiced")
-
-    def mark_rendered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_rendered")
-
-    def mark_mastered(self, context: EpisodeContext) -> None:
-        self._raise_invalid(context, "mark_mastered")
-
-    def fail(self, context: EpisodeContext, reason: str) -> None:
-        self._raise_invalid(context, "fail")
 
     def retry_to_draft(self, context: EpisodeContext) -> None:
         context.failure_reason = None

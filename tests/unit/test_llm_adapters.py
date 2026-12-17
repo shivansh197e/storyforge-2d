@@ -275,12 +275,12 @@ class TestGeminiLLMAdapter:
         assert exc_info.value.retryable is True
         assert "Network error" in exc_info.value.message
 
-    def test_default_model_id_is_gemini_2_5_flash(self) -> None:
-        """Default model ID is gemini-2.5-flash."""
+    def test_default_model_id_is_gemini_4_hydrogen(self) -> None:
+        """Default model ID is gemini-4-hydrogen."""
         transport = MockTransport(_gemini_success_response("test"))
         client = httpx.Client(transport=transport)
         adapter = GeminiLLMAdapter(api_key="test-key", client=client)
-        assert adapter._model == "gemini-2.5-flash"
+        assert adapter._model == "gemini-4-hydrogen"
 
 
 class TestNemotronLLMAdapter:

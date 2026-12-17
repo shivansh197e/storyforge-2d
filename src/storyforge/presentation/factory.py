@@ -1,19 +1,26 @@
 """Composition root for fully offline StoryForge demos and CLI workflows."""
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
 from storyforge.application.render_orchestrator import ParallelRenderOrchestrator
 from storyforge.application.story_pipeline import StoryPipeline
 from storyforge.application.studio_facade import StudioEngineFacade
-from storyforge.domain.protocols import ILLMProvider, IRenderBackend
+from storyforge.domain.protocols import ILipSyncEngine, ILLMProvider, IRenderBackend
+from storyforge.infrastructure.ai_proxy import CachingRetryLLMProxy
 from storyforge.infrastructure.checkpoint_store import SQLiteCheckpointCaretaker
 from storyforge.infrastructure.ffmpeg_renderer import PythonFFmpegRenderer
 from storyforge.infrastructure.frame_pipe import detect_best_video_codec
 from storyforge.infrastructure.image_adapters import ProceduralImageAdapter
-from storyforge.infrastructure.lipsync_adapters import HeuristicLipSyncAdapter
+from storyforge.infrastructure.lipsync_adapters import (
+    HeuristicLipSyncAdapter,
+    RhubarbLipSyncAdapter,
+)
+from storyforge.infrastructure.llm_adapters import GeminiLLMAdapter, NemotronLLMAdapter
 from storyforge.infrastructure.render_cache import ContentAddressedRenderProxy
-from storyforge.infrastructure.voice_adapters import SilentWavTTSAdapter
+from storyforge.infrastructure.voice_adapters import GeminiTTSAdapter, SilentWavTTSAdapter
 
 
 class OfflineDemoLLMProvider(ILLMProvider):
@@ -57,6 +64,7 @@ class OfflineDemoLLMProvider(ILLMProvider):
                                     "shot_id": "demo_shot",
                                     "duration_sec": 5.0,
                                     "background_id": "demo_bg",
+                                    "camera": {"zoom_start": 1.0, "zoom_end": 1.08},
                                     "dialogue": [
                                         {
                                             "speaker_id": "narrator",
@@ -124,6 +132,66 @@ def create_offline_facade(
     render_orchestrator = ParallelRenderOrchestrator(
         tts=SilentWavTTSAdapter(),
         lipsync=HeuristicLipSyncAdapter(),
+        renderer=renderer,
+        checkpoint_store=store,
+    )
+    facade = StudioEngineFacade(
+        story_pipeline=story_pipeline,
+        render_orchestrator=render_orchestrator,
+        checkpoint_store=store,
+        work_dir=work_dir,
+    )
+    return facade, store
+
+
+def create_live_facade(
+    work_dir: Path,
+    *,
+    assets_dir: Path | None = None,
+    renderer_override: IRenderBackend | None = None,
+) -> tuple[StudioEngineFacade, SQLiteCheckpointCaretaker]:
+    """Wire environment-selected hosted LLM/TTS providers for live rendering."""
+    provider_name = os.getenv("STORYFORGE_LLM_PROVIDER", "gemini").strip().lower()
+    llm_model = os.getenv("STORYFORGE_LLM_MODEL")
+    llm: ILLMProvider
+    if provider_name == "nemotron":
+        llm = (
+            NemotronLLMAdapter(model=llm_model)
+            if llm_model
+            else NemotronLLMAdapter()
+        )
+    elif provider_name == "gemini":
+        llm = GeminiLLMAdapter(model=llm_model) if llm_model else GeminiLLMAdapter()
+    else:
+        raise ValueError(f"Unsupported LLM provider: {provider_name}")
+
+    tts_model = os.getenv("STORYFORGE_TTS_MODEL")
+    tts = GeminiTTSAdapter(model=tts_model) if tts_model else GeminiTTSAdapter()
+    lipsync: ILipSyncEngine = (
+        RhubarbLipSyncAdapter()
+        if shutil.which("rhubarb") is not None
+        else HeuristicLipSyncAdapter()
+    )
+    resolved_assets = assets_dir or work_dir / "assets"
+    renderer: IRenderBackend
+    if renderer_override is not None:
+        renderer = renderer_override
+    else:
+        renderer = ContentAddressedRenderProxy(
+            inner=PythonFFmpegRenderer(
+                assets_dir=resolved_assets,
+                video_codec=detect_best_video_codec(),
+            ),
+            cache_dir=work_dir / "render_cache",
+            assets_dir=resolved_assets,
+        )
+
+    store = SQLiteCheckpointCaretaker(work_dir / "checkpoints.db")
+    llm_proxy = CachingRetryLLMProxy(inner=llm, cache_dir=work_dir / "llm_cache")
+    story_pipeline = StoryPipeline(llm=llm_proxy, checkpoint_store=store)
+    render_orchestrator = ParallelRenderOrchestrator(
+        tts=tts,
+        lipsync=lipsync,
         renderer=renderer,
         checkpoint_store=store,
     )

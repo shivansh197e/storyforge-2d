@@ -13,6 +13,8 @@ voice_samples/
 
 # Build artifacts and cache
 .storyforge_cache/
+.storyforge/
+demo_out/
 renders/
 checkpoints/*.db*
 *.mp4

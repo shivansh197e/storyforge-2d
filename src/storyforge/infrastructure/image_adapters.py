@@ -30,7 +30,7 @@ class NanoBananaImageAdapter(IImageGenStrategy):
         self,
         api_key: str | None = None,
         *,
-        model: str = "gemini-2.5-flash-image",
+        model: str = "gemini-nano-banana-3",
         env_var: str = "GEMINI_API_KEY",
         client: httpx.Client | None = None,
     ) -> None:

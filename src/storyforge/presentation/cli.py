@@ -161,3 +161,17 @@ def status(
         raise typer.Exit(code=1) from err
     finally:
         store.close()
+
+
+@app.command()
+def studio(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    work_dir: Path = typer.Option(Path(".storyforge"), "--work-dir"),
+) -> None:
+    """Launch the local FastAPI web studio."""
+    import uvicorn
+
+    from storyforge.presentation.web_studio import create_studio_app
+
+    uvicorn.run(create_studio_app(work_dir=work_dir), host=host, port=port)

@@ -96,7 +96,13 @@ class PythonFFmpegRenderer(IRenderBackend):
         final_label = "bg"
         if pose_path is not None:
             pose_inputs = ["-loop", "1", "-i", str(pose_path)]
-            filter_builder.add_overlay("bg", "1:v", output_label="vout", x=0, y=0)
+            filter_builder.add_overlay(
+                "bg",
+                "1:v",
+                output_label="vout",
+                x="(W-w)/2",
+                y="H-h+abs(sin(t*6))*8",
+            )
             final_label = "vout"
         filter_graph = filter_builder.build()
 
