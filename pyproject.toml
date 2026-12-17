@@ -30,6 +30,9 @@ dependencies = [
     "numpy>=2.1.0",
 ]
 
+[project.scripts]
+storyforge = "storyforge.presentation.cli:app"
+
 [project.optional-dependencies]
 studio = [
     "fastapi>=0.115.0",
