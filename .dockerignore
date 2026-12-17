@@ -1,0 +1,9 @@
+.git/
+.venv/
+.storyforge/
+demo_out/
+packs/private/
+voice_samples/
+.env
+__pycache__/
+.pytest_cache/

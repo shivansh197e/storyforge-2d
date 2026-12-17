@@ -1,0 +1,10 @@
+services:
+  studio:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./.storyforge:/app/.storyforge
+    # Optional hosted-provider configuration:
+    # env_file:
+    #   - .env
