@@ -143,6 +143,11 @@ class TestGeminiTTSAdapter:
             GeminiTTSAdapter(api_key=api_key)
         assert exc_info.value.provider == "gemini_tts"
 
+    @pytest.mark.parametrize("sample_rate", [0, -24000])
+    def test_invalid_sample_rate_is_rejected(self, sample_rate: int) -> None:
+        with pytest.raises(ValueError, match="sample_rate must be positive"):
+            GeminiTTSAdapter(api_key="test-key", sample_rate=sample_rate)
+
     def test_api_key_can_come_from_custom_environment_variable(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -357,3 +362,19 @@ class TestSilentWavTTSAdapter:
                 voice_id="offline",
                 output_path=tmp_path / "dialogue.wav",
             )
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"sample_rate": 0},
+            {"sample_rate": -24000},
+            {"min_duration_ms": 0},
+            {"ms_per_char": -1},
+        ],
+    )
+    def test_invalid_timing_configuration_is_rejected(
+        self,
+        options: dict[str, int],
+    ) -> None:
+        with pytest.raises(ValueError):
+            SilentWavTTSAdapter(**options)

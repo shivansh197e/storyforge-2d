@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import wave
 from collections.abc import Callable
@@ -76,6 +77,8 @@ class RhubarbLipSyncAdapter(ILipSyncEngine):
         value = cue.get("value")
         if not self._is_number(start) or not self._is_number(end):
             raise self._invalid_output("Rhubarb mouth cue timings must be numbers.")
+        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start <= end):
+            raise self._invalid_output("Rhubarb mouth cue timings must be finite and ordered.")
         if not isinstance(value, str) or value not in self._MOUTH_SHAPES:
             raise self._invalid_output("Rhubarb mouth cue has an invalid value.")
         return VisemeCue(

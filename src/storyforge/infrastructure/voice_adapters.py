@@ -30,6 +30,8 @@ class GeminiTTSAdapter(ITTSProvider):
         sample_rate: int = 24000,
         client: httpx.Client | None = None,
     ) -> None:
+        if sample_rate <= 0:
+            raise ValueError("sample_rate must be positive")
         resolved_key = api_key or os.getenv(env_var) or ""
         if not resolved_key.strip():
             raise ProviderAuthError(
@@ -216,6 +218,12 @@ class SilentWavTTSAdapter(ITTSProvider):
         ms_per_char: int = 55,
         min_duration_ms: int = 500,
     ) -> None:
+        if sample_rate <= 0:
+            raise ValueError("sample_rate must be positive")
+        if min_duration_ms <= 0:
+            raise ValueError("min_duration_ms must be positive")
+        if ms_per_char < 0:
+            raise ValueError("ms_per_char cannot be negative")
         self._sample_rate = sample_rate
         self._ms_per_char = ms_per_char
         self._min_duration_ms = min_duration_ms

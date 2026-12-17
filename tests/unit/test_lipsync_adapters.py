@@ -161,6 +161,31 @@ class TestRhubarbLipSyncAdapter:
             RhubarbLipSyncAdapter(runner=fake_runner).extract_visemes(audio_path)
         assert exc_info.value.retryable is False
 
+    @pytest.mark.parametrize(
+        "cue",
+        [
+            {"start": float("nan"), "end": 1.0, "value": "A"},
+            {"start": 0.5, "end": 0.25, "value": "A"},
+        ],
+    )
+    def test_non_finite_or_reversed_cue_timings_are_rejected(
+        self,
+        cue: dict[str, object],
+        tmp_path: Path,
+    ) -> None:
+        audio_path = tmp_path / "dialogue.wav"
+        audio_path.write_bytes(b"test-audio")
+
+        def fake_runner(
+            command: list[str],
+            **kwargs: object,
+        ) -> subprocess.CompletedProcess[str]:
+            return _completed(command, stdout=json.dumps({"mouthCues": [cue]}))
+
+        with pytest.raises(StudioPluginError, match="finite and ordered") as exc_info:
+            RhubarbLipSyncAdapter(runner=fake_runner).extract_visemes(audio_path)
+        assert exc_info.value.retryable is False
+
 
 class TestHeuristicLipSyncAdapter:
     def test_real_wav_has_contiguous_full_duration_coverage(self, tmp_path: Path) -> None:
