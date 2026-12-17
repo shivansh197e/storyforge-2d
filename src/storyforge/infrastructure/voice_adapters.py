@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import math
 import os
 import struct
 import wave
@@ -203,7 +204,10 @@ class GeminiTTSAdapter(ITTSProvider):
 
 
 class SilentWavTTSAdapter(ITTSProvider):
-    """Deterministic offline TTS substitute that writes silent PCM WAV files."""
+    """Deterministic offline TTS substitute that writes quiet PCM WAV files."""
+
+    _TONE_FREQUENCY_HZ = 220
+    _TONE_AMPLITUDE = 200
 
     def __init__(
         self,
@@ -224,18 +228,30 @@ class SilentWavTTSAdapter(ITTSProvider):
         output_path: Path,
         emotion: str = "neutral",
     ) -> SynthesizedAudio:
-        """Write silence whose duration is derived from stripped text length."""
+        """Write a quiet sine tone derived from stripped text length."""
         stripped_text = text.strip()
         if not stripped_text:
             raise ValueError("Dialogue text cannot be empty")
         duration_ms = max(self._min_duration_ms, len(stripped_text) * self._ms_per_char)
         frame_count = round(self._sample_rate * duration_ms / 1000)
+        frames = b"".join(
+            struct.pack(
+                "<h",
+                round(
+                    self._TONE_AMPLITUDE
+                    * math.sin(
+                        2 * math.pi * self._TONE_FREQUENCY_HZ * frame_index / self._sample_rate
+                    )
+                ),
+            )
+            for frame_index in range(frame_count)
+        )
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with wave.open(str(output_path), "wb") as wav_file:
             wav_file.setnchannels(1)
             wav_file.setsampwidth(2)
             wav_file.setframerate(self._sample_rate)
-            wav_file.writeframes(struct.pack("<h", 0) * frame_count)
+            wav_file.writeframes(frames)
         return SynthesizedAudio(
             audio_path=output_path,
             duration_ms=duration_ms,
