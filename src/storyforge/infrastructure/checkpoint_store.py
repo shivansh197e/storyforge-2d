@@ -144,6 +144,28 @@ class SQLiteCheckpointCaretaker:
         )
         return [row[0] for row in cursor.fetchall()]
 
+    def list_summaries(self) -> list[dict[str, object]]:
+        """List checkpoint summaries ordered by most recent update."""
+        if self._conn is None:
+            raise RuntimeError("Database connection not initialized")
+
+        cursor = self._conn.execute(
+            "SELECT episode_id, state_name, approved_by, failure_reason, "
+            "episode_ir_json IS NOT NULL AS has_ir, updated_at "
+            "FROM episode_checkpoints ORDER BY updated_at DESC"
+        )
+        return [
+            {
+                "episode_id": str(row[0]),
+                "state": str(row[1]),
+                "approved_by": row[2],
+                "failure_reason": row[3],
+                "has_ir": bool(row[4]),
+                "updated_at": str(row[5]),
+            }
+            for row in cursor.fetchall()
+        ]
+
     def delete(self, episode_id: str) -> bool:
         """Delete checkpoint for episode_id. Returns True if deleted."""
         if self._conn is None:

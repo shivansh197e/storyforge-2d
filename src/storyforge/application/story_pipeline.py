@@ -25,6 +25,15 @@ class ICheckpointStore(Protocol):
 
 
 @runtime_checkable
+class ICheckpointListingStore(Protocol):
+    """Optional protocol for checkpoint stores that support summary listing."""
+
+    def list_summaries(self) -> list[dict[str, object]]:
+        """List compact checkpoint summaries."""
+        ...
+
+
+@runtime_checkable
 class IValidator(Protocol):
     """Protocol for validation chain."""
 

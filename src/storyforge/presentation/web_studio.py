@@ -1,22 +1,28 @@
-"""Local FastAPI web studio using JSON APIs and a dependency-free HTML UI."""
+"""Local FastAPI web studio using JSON APIs and static vanilla HTML/CSS/JS."""
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from storyforge.application.studio_facade import StudioEngineFacade
 from storyforge.domain.errors import StudioPluginError
 from storyforge.infrastructure.checkpoint_store import SQLiteCheckpointCaretaker
+from storyforge.infrastructure.plugin_registry import PluginRegistry
 from storyforge.presentation.factory import create_offline_facade
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STUDIO_VERSION = "1.1.0"
 
 
 class _DraftRequest(BaseModel):
     raw_story: str
-    target_minutes: int = 15
+    target_minutes: int = Field(default=15, ge=1, le=60)
 
 
 class _ApproveRequest(BaseModel):
@@ -25,104 +31,72 @@ class _ApproveRequest(BaseModel):
     style_pack_id: str = "pebble-chibi"
 
 
-_STUDIO_HTML = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>StoryForge 2D Studio</title>
-  <style>
-    body { max-width: 880px; margin: 2rem auto; padding: 0 1rem; font-family: sans-serif; }
-    textarea { width: 100%; min-height: 130px; margin: 0.5rem 0 1rem; }
-    input, button { padding: 0.5rem; margin: 0.25rem 0; }
-    button { cursor: pointer; }
-    video { width: 100%; margin-top: 1rem; }
-    #status { white-space: pre-wrap; }
-  </style>
-</head>
-<body>
-  <h1>StoryForge 2D Studio</h1>
-  <label>Episode ID <input id="episode-id" value="ep01"></label>
-  <label for="raw-story">Raw story</label>
-  <textarea id="raw-story">A generic hero follows a paper trail home.</textarea>
-  <button onclick="run(draftStory)">Draft</button>
-  <label for="script">HITL script (edit before approval)</label>
-  <textarea id="script"></textarea>
-  <button onclick="run(approveScript)">Approve &amp; Compile</button>
-  <button onclick="run(renderEpisode)">Render MP4</button>
-  <p id="status" role="status">Ready.</p>
-  <video id="video" controls></video>
-<script>
-const byId = id => document.getElementById(id);
-const episodeId = () => byId("episode-id").value;
-const show = value => {
-  byId("status").textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-};
-async function api(action, body) {
-  const options = {method: "POST"};
-  if (body !== undefined) {
-    options.headers = {"Content-Type": "application/json"};
-    options.body = JSON.stringify(body);
-  }
-  const url = `/api/episodes/${encodeURIComponent(episodeId())}/${action}`;
-  const response = await fetch(url, options);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.detail || response.statusText);
-  return data;
-}
-async function run(action) {
-  try { await action(); } catch (error) { show(error.message); }
-}
-async function draftStory() {
-  const data = await api("draft", {raw_story: byId("raw-story").value, target_minutes: 15});
-  byId("script").value = data.formatted_script;
-  show(data);
-}
-async function approveScript() {
-  show(await api("approve", {edited_script: byId("script").value, approver: "creator"}));
-}
-async function renderEpisode() {
-  const data = await api("render");
-  show(data);
-  byId("video").src = `${data.video_url}?t=${Date.now()}`;
-  byId("video").load();
-}
-</script>
-</body>
-</html>"""
-
-
 def _validate_episode_id(episode_id: str) -> None:
-    if not episode_id.strip() or any(token in episode_id for token in ("/", "\\", "..")):
+    if (
+        not episode_id
+        or episode_id != episode_id.strip()
+        or any(token in episode_id for token in ("/", "\\", ".."))
+    ):
         raise HTTPException(status_code=400, detail="Unsafe episode_id")
 
 
-def create_studio_app(
-    work_dir: Path = Path(".storyforge"),
+def _discover_pack_cards(public_packs_dir: Path | None) -> list[dict[str, object]]:
+    resolved_packs_dir = public_packs_dir or (Path.cwd() / "packs" / "public")
+    discovered = PluginRegistry().discover_style_packs(public_dir=resolved_packs_dir)
+    resolved_public = resolved_packs_dir.resolve()
+    cards: list[dict[str, object]] = []
+    for pack_id in sorted(discovered):
+        pack_path = discovered[pack_id]
+        source = "public" if pack_path.parent.resolve() == resolved_public else "private"
+        title_name = pack_id.replace("-", " ").replace("_", " ").title()
+        cards.append(
+            {
+                "id": pack_id,
+                "name": title_name,
+                "source": source,
+                "has_manifest": (pack_path / "pack.json").is_file(),
+            }
+        )
+    return cards
+
+
+def _register_core_routes(
+    app: FastAPI,
     *,
-    facade_factory: Callable[
-        [Path], tuple[StudioEngineFacade, SQLiteCheckpointCaretaker | ExitStack]
-    ] = create_offline_facade,
-) -> FastAPI:
-    """Create a local-only web UI backed by a fresh facade per request."""
-    app = FastAPI(title="StoryForge 2D Studio")
-
-    def facade_dependency() -> Iterator[StudioEngineFacade]:
-        facade, closer = facade_factory(work_dir)
-        try:
-            yield facade
-        finally:
-            closer.close()
-
-    @app.exception_handler(StudioPluginError)
-    async def handle_plugin_error(_request: Request, error: StudioPluginError) -> JSONResponse:
-        message = str(error)
-        status_code = 404 if "not found" in message.lower() else 400
-        return JSONResponse(status_code=status_code, content={"detail": message})
-
+    mode: str,
+    public_packs_dir: Path | None,
+) -> None:
     @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return _STUDIO_HTML
+    def index() -> HTMLResponse:
+        return HTMLResponse((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+
+    @app.get("/api/studio/info")
+    def studio_info() -> dict[str, str]:
+        return {"status": "ok", "mode": mode, "version": STUDIO_VERSION}
+
+    @app.get("/api/style-packs")
+    def style_packs() -> dict[str, list[dict[str, object]]]:
+        return {"packs": _discover_pack_cards(public_packs_dir)}
+
+
+def _register_episode_routes(
+    app: FastAPI,
+    *,
+    work_dir: Path,
+    facade_dependency: Callable[[], Iterator[StudioEngineFacade]],
+) -> None:
+    @app.get("/api/episodes")
+    def list_episodes(
+        facade: Annotated[StudioEngineFacade, Depends(facade_dependency)],
+    ) -> dict[str, list[dict[str, object]]]:
+        episodes = [
+            {
+                **item,
+                "has_video": (work_dir / str(item["episode_id"]) / "episode.mp4").is_file(),
+            }
+            for item in facade.list_episodes()
+        ]
+        return {"episodes": episodes}
 
     @app.post("/api/episodes/{episode_id}/draft")
     def draft_episode(
@@ -179,7 +153,7 @@ def create_studio_app(
         return {
             "episode_id": result.episode_id,
             "state_name": result.state_name,
-            "video_url": f"/api/episodes/{episode_id}/video",
+            "video_url": f"/api/episodes/{quote(episode_id, safe='')}/video",
             "total_visemes": result.total_visemes,
         }
 
@@ -191,6 +165,14 @@ def create_studio_app(
         _validate_episode_id(episode_id)
         return facade.get_status(episode_id)
 
+    @app.get("/api/episodes/{episode_id}/storyboard")
+    def episode_storyboard(
+        episode_id: str,
+        facade: Annotated[StudioEngineFacade, Depends(facade_dependency)],
+    ) -> dict[str, object]:
+        _validate_episode_id(episode_id)
+        return facade.get_storyboard(episode_id)
+
     @app.get("/api/episodes/{episode_id}/video")
     def episode_video(episode_id: str) -> FileResponse:
         _validate_episode_id(episode_id)
@@ -199,4 +181,33 @@ def create_studio_app(
             raise HTTPException(status_code=404, detail="Video not found")
         return FileResponse(video_path, media_type="video/mp4")
 
+
+def create_studio_app(
+    work_dir: Path = Path(".storyforge"),
+    *,
+    facade_factory: Callable[
+        [Path], tuple[StudioEngineFacade, SQLiteCheckpointCaretaker | ExitStack]
+    ] = create_offline_facade,
+    mode: str = "OFFLINE",
+    public_packs_dir: Path | None = None,
+) -> FastAPI:
+    """Create a local-only web UI backed by a fresh facade per request."""
+    app = FastAPI(title="StoryForge 2D Studio")
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    def facade_dependency() -> Iterator[StudioEngineFacade]:
+        facade, closer = facade_factory(work_dir)
+        try:
+            yield facade
+        finally:
+            closer.close()
+
+    @app.exception_handler(StudioPluginError)
+    async def handle_plugin_error(_request: Request, error: StudioPluginError) -> JSONResponse:
+        message = str(error)
+        status_code = 404 if "not found" in message.lower() else 400
+        return JSONResponse(status_code=status_code, content={"detail": message})
+
+    _register_core_routes(app, mode=mode, public_packs_dir=public_packs_dir)
+    _register_episode_routes(app, work_dir=work_dir, facade_dependency=facade_dependency)
     return app

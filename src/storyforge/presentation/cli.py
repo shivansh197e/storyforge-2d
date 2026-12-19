@@ -193,5 +193,6 @@ def studio(
     from storyforge.presentation.web_studio import create_studio_app
 
     facade_factory = create_live_facade if live else create_offline_facade
-    app = create_studio_app(work_dir=work_dir, facade_factory=facade_factory)
+    mode = "LIVE" if live else "OFFLINE"
+    app = create_studio_app(work_dir=work_dir, facade_factory=facade_factory, mode=mode)
     uvicorn.run(app, host=host, port=port)

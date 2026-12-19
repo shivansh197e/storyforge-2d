@@ -11,10 +11,12 @@ from storyforge.application.state_machine import EpisodeContext
 from storyforge.application.story_pipeline import (
     CompiledEpisodeResult,
     DraftScriptResult,
+    ICheckpointListingStore,
     ICheckpointStore,
     StoryPipeline,
 )
 from storyforge.domain.errors import StudioPluginError
+from storyforge.domain.ir import EpisodeIR
 
 
 class StudioEngineFacade:
@@ -94,6 +96,45 @@ class StudioEngineFacade:
             "has_ir": context.episode_ir is not None,
         }
 
+    def list_episodes(self) -> list[dict[str, object]]:
+        """List checkpoint summaries when the store supports listing."""
+        if isinstance(self._checkpoint_store, ICheckpointListingStore):
+            return self._checkpoint_store.list_summaries()
+        return []
+
+    def get_storyboard(self, episode_id: str) -> dict[str, object]:
+        """Return a serializable storyboard projection for an episode."""
+        context = self._load_context(episode_id)
+        episode_ir = context.episode_ir
+        if episode_ir is None:
+            return {
+                "episode_id": episode_id,
+                "state": context.state.name,
+                "has_ir": False,
+                "title": "",
+                "style_pack_id": "",
+                "fps": 24,
+                "width": 1920,
+                "height": 1080,
+                "total_duration_sec": 0.0,
+                "shot_count": 0,
+                "acts": [],
+            }
+        acts, shot_count, total_duration = _project_acts(episode_ir)
+        return {
+            "episode_id": episode_id,
+            "state": context.state.name,
+            "has_ir": True,
+            "title": episode_ir.title,
+            "style_pack_id": episode_ir.style_pack_id,
+            "fps": episode_ir.fps,
+            "width": episode_ir.width,
+            "height": episode_ir.height,
+            "total_duration_sec": round(total_duration, 3),
+            "shot_count": shot_count,
+            "acts": acts,
+        }
+
     def _load_context(self, episode_id: str) -> EpisodeContext:
         context = self._checkpoint_store.load(episode_id)
         if context is None:
@@ -103,3 +144,39 @@ class StudioEngineFacade:
                 retryable=False,
             )
         return context
+
+
+def _project_acts(episode_ir: EpisodeIR) -> tuple[list[dict[str, object]], int, float]:
+    acts: list[dict[str, object]] = []
+    shot_count = 0
+    total_duration = 0.0
+    for act in episode_ir.acts:
+        scenes: list[dict[str, object]] = []
+        for scene in act.scenes:
+            shots: list[dict[str, object]] = []
+            for shot in scene.shots:
+                shot_count += 1
+                total_duration += shot.duration_sec
+                shots.append(
+                    {
+                        "shot_id": shot.shot_id,
+                        "duration_sec": shot.duration_sec,
+                        "background_id": shot.background_id,
+                        "camera": {
+                            "zoom_start": shot.camera.zoom_start,
+                            "zoom_end": shot.camera.zoom_end,
+                        },
+                        "dialogue": [
+                            {
+                                "speaker_id": line.speaker_id,
+                                "emotion": line.emotion,
+                                "pose_id": line.pose_id,
+                                "text": line.text,
+                            }
+                            for line in shot.dialogue
+                        ],
+                    }
+                )
+            scenes.append({"scene_id": scene.scene_id, "shots": shots})
+        acts.append({"act_number": act.act_number, "title": act.title, "scenes": scenes})
+    return acts, shot_count, total_duration

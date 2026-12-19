@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StoryForge 2D Studio</title>
+  <link rel="stylesheet" href="/static/studio.css">
+</head>
+<body>
+  <div class="workbench" id="workbench">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
+          <rect x="2" y="3" width="14" height="12"></rect>
+          <path d="M5.5 3v12M12.5 3v12M2 7h3.5M2 11h3.5M12.5 7H16M12.5 11H16"></path>
+        </svg>
+        <span class="brand-title">StoryForge 2D Studio</span>
+        <span class="mode-badge" id="mode-badge">OFFLINE</span>
+      </div>
+
+      <nav class="stepper" aria-label="Pipeline stages">
+        <span class="step" data-stage="1"><span class="step-num">1</span> Draft</span>
+        <span class="step-sep" aria-hidden="true"></span>
+        <span class="step" data-stage="2"><span class="step-num">2</span> HITL Edit</span>
+        <span class="step-sep" aria-hidden="true"></span>
+        <span class="step" data-stage="3"><span class="step-num">3</span> Compile IR</span>
+        <span class="step-sep" aria-hidden="true"></span>
+        <span class="step" data-stage="4"><span class="step-num">4</span> Master MP4</span>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="btn-render" type="button" class="btn btn-primary" onclick="run(renderEpisode)">
+          <span class="btn-spinner" aria-hidden="true"></span>
+          <span class="btn-label">Render MP4</span>
+        </button>
+      </div>
+    </header>
+
+    <aside class="left-rail" aria-label="Episodes and setup">
+      <section class="rail-section rail-episodes">
+        <div class="section-head">
+          <h2 class="section-title">Episodes</h2>
+          <button id="btn-new-episode" type="button" class="btn btn-ghost btn-xs">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M8 3v10M3 8h10"></path>
+            </svg>
+            New
+          </button>
+        </div>
+        <div id="episode-list" class="episode-list" role="list">
+          <div class="empty-row">No saved episodes yet.</div>
+        </div>
+      </section>
+
+      <section class="rail-section rail-setup">
+        <div class="section-head">
+          <h2 class="section-title">Episode Setup</h2>
+        </div>
+        <div class="field">
+          <label for="episode-id">Episode ID</label>
+          <input id="episode-id" type="text" value="ep01" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="style-pack">Style Pack</label>
+          <select id="style-pack">
+            <option value="pebble-chibi">Pebble Chibi</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="target-minutes">Target Min</label>
+            <input id="target-minutes" type="number" min="1" max="60" value="15">
+          </div>
+          <div class="field">
+            <label for="approver">Approver</label>
+            <input id="approver" type="text" value="creator" autocomplete="off">
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <main class="center-pane">
+      <div id="error-banner" class="error-banner" role="alert" hidden>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M8 2L14 13H2L8 2z"></path>
+          <path d="M8 6.5v3M8 11.2v.3"></path>
+        </svg>
+        <span id="error-text" class="error-text"></span>
+        <button id="btn-dismiss-error" type="button" class="btn btn-ghost btn-xs" aria-label="Dismiss error">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8"></path>
+          </svg>
+        </button>
+      </div>
+
+      <section class="editor-section">
+        <div class="section-head">
+          <label class="section-title" for="raw-story">Raw Story</label>
+          <button id="btn-draft" type="button" class="btn btn-secondary" onclick="run(draftStory)">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-label">Draft Script</span>
+          </button>
+        </div>
+        <textarea id="raw-story" spellcheck="true" placeholder="Write or paste the story premise here...">A geometric hero follows a paper trail home.</textarea>
+      </section>
+
+      <section class="editor-section editor-section-grow">
+        <div class="section-head">
+          <label class="section-title" for="script">HITL Script Editor</label>
+          <button id="btn-approve" type="button" class="btn btn-secondary" onclick="run(approveScript)">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-label">Approve &amp; Compile</span>
+          </button>
+        </div>
+        <textarea id="script" class="mono-editor" spellcheck="true" placeholder="Draft a story first, then review and edit before approval..."></textarea>
+      </section>
+
+      <footer class="telemetry-bar" aria-live="polite">
+        <span id="telemetry-lines" class="tabular">0 lines</span>
+        <span class="telemetry-sep" aria-hidden="true">&middot;</span>
+        <span id="telemetry-words" class="tabular">0 words</span>
+        <span class="telemetry-sep" aria-hidden="true">&middot;</span>
+        <span id="telemetry-runtime" class="tabular">Est. 0:00 @ 145 WPM</span>
+      </footer>
+    </main>
+
+    <aside class="right-pane" aria-label="Monitor and status">
+      <div class="monitor-wrap">
+        <div class="monitor-bezel">
+          <video id="video" controls playsinline></video>
+          <div id="monitor-empty" class="monitor-empty">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M3 8V5h3M18 5h3v3M21 16v3h-3M6 19H3v-3"></path>
+              <rect x="7" y="9" width="10" height="6"></rect>
+            </svg>
+            <span class="monitor-empty-title">No Master Output</span>
+            <span class="monitor-empty-sub">Compile an episode and render MP4 to preview</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="kpi-strip">
+        <div class="kpi">
+          <span class="kpi-label">State</span>
+          <span id="kpi-state" class="status-pill status-idle">IDLE</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Shots</span>
+          <span id="kpi-shots" class="kpi-value tabular">0</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label">Visemes</span>
+          <span id="kpi-visemes" class="kpi-value tabular">0</span>
+        </div>
+      </div>
+
+      <div class="monitor-actions">
+        <button id="btn-refresh" type="button" class="btn btn-ghost">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M13 8a5 5 0 1 1-1.3-3.4"></path>
+            <path d="M13 3v3h-3"></path>
+          </svg>
+          Refresh
+        </button>
+        <a id="download-link" class="btn btn-secondary" href="#" download="episode.mp4" hidden>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M8 2.5v7.5M5 7.5l3 3 3-3M3 13h10"></path>
+          </svg>
+          Download MP4
+        </a>
+      </div>
+
+      <div class="status-box">
+        <p id="status" role="status">Ready.</p>
+        <details class="json-inspector">
+          <summary>Response Inspector</summary>
+          <pre id="json-output">{}</pre>
+        </details>
+      </div>
+    </aside>
+
+    <section class="filmstrip-dock" id="filmstrip-dock" aria-label="Storyboard filmstrip">
+      <div class="filmstrip-head">
+        <span id="filmstrip-summary" class="filmstrip-summary tabular">STORYBOARD &middot; 0 SHOTS &middot; 0.0S</span>
+        <button id="btn-toggle-filmstrip" type="button" class="btn btn-ghost btn-xs" aria-expanded="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M4 6l4 4 4-4"></path>
+          </svg>
+          Collapse
+        </button>
+      </div>
+      <div id="filmstrip-track" class="filmstrip-track">
+        <div class="filmstrip-empty">Approve &amp; compile a script to inspect storyboard shots.</div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/studio.js"></script>
+  <script>
+    async function api(action, body) {
+      const id = window.StudioUI.episodeId();
+      if (!id) throw new Error("Enter an Episode ID first.");
+      const options = { method: "POST" };
+      if (body !== undefined) {
+        options.headers = { "Content-Type": "application/json" };
+        options.body = JSON.stringify(body);
+      }
+      const url = `/api/episodes/${encodeURIComponent(id)}/${action}`;
+      const response = await fetch(url, options);
+      return window.StudioUI.readJson(response);
+    }
+
+    async function run(action) {
+      await window.StudioUI.runAction(action);
+    }
+
+    async function draftStory() {
+      const data = await api("draft", {
+        raw_story: document.getElementById("raw-story").value,
+        target_minutes: Number(document.getElementById("target-minutes").value) || 15,
+      });
+      await window.StudioUI.onDrafted(data);
+    }
+
+    async function approveScript() {
+      const data = await api("approve", {
+        edited_script: document.getElementById("script").value,
+        approver: document.getElementById("approver").value || "creator",
+        style_pack_id: document.getElementById("style-pack").value || "pebble-chibi",
+      });
+      await window.StudioUI.onApproved(data);
+    }
+
+    async function renderEpisode() {
+      const data = await api("render");
+      const videoSrc = `${data.video_url}?t=${Date.now()}`;
+      const video = document.getElementById("video");
+      video.src = videoSrc;
+      video.load();
+      await window.StudioUI.onRendered(data, videoSrc);
+    }
+  </script>
+</body>
+</html>
