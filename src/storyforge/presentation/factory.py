@@ -9,8 +9,13 @@ from pathlib import Path
 from storyforge.application.render_orchestrator import ParallelRenderOrchestrator
 from storyforge.application.story_pipeline import StoryPipeline
 from storyforge.application.studio_facade import StudioEngineFacade
+from storyforge.domain.errors import StudioPluginError
 from storyforge.domain.protocols import ILipSyncEngine, ILLMProvider, IRenderBackend
 from storyforge.infrastructure.ai_proxy import CachingRetryLLMProxy
+from storyforge.infrastructure.anicraft_renderer import (
+    AniCraftRenderBackend,
+    detect_anicraft_cli,
+)
 from storyforge.infrastructure.checkpoint_store import SQLiteCheckpointCaretaker
 from storyforge.infrastructure.ffmpeg_renderer import PythonFFmpegRenderer
 from storyforge.infrastructure.frame_pipe import detect_best_video_codec
@@ -94,6 +99,52 @@ class OfflineDemoLLMProvider(ILLMProvider):
         }
 
 
+def _select_render_backend(
+    resolved_assets: Path,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    fps: int = 24,
+    prefer_anicraft: bool = True,
+) -> IRenderBackend:
+    choice = os.getenv("STORYFORGE_RENDER_BACKEND", "auto").strip().lower() or "auto"
+    ffmpeg_backend = PythonFFmpegRenderer(
+        assets_dir=resolved_assets,
+        width=width,
+        height=height,
+        fps=fps,
+        video_codec=detect_best_video_codec(),
+    )
+    if choice == "ffmpeg":
+        return ffmpeg_backend
+    cli_path = detect_anicraft_cli()
+    if choice == "anicraft":
+        if cli_path is None:
+            raise StudioPluginError(
+                "AniCraft CLI not found. Install AniCraft or set ANICRAFT_CLI_PATH.",
+                provider="anicraft",
+                retryable=False,
+            )
+        return AniCraftRenderBackend(
+            cli_path=cli_path,
+            assets_dir=resolved_assets,
+            width=width,
+            height=height,
+            fps=fps,
+            fallback_muxer=ffmpeg_backend,
+        )
+    if prefer_anicraft and cli_path is not None:
+        return AniCraftRenderBackend(
+            cli_path=cli_path,
+            assets_dir=resolved_assets,
+            width=width,
+            height=height,
+            fps=fps,
+            fallback_muxer=ffmpeg_backend,
+        )
+    return ffmpeg_backend
+
+
 def create_offline_facade(
     work_dir: Path,
     *,
@@ -130,15 +181,15 @@ def create_offline_facade(
     if renderer_override is not None:
         renderer = renderer_override
     else:
-        ffmpeg_renderer = PythonFFmpegRenderer(
-            assets_dir=assets_dir,
-            video_codec=detect_best_video_codec(),
-            fps=fps,
+        selected_backend = _select_render_backend(
+            assets_dir,
             width=width,
             height=height,
+            fps=fps,
+            prefer_anicraft=False,
         )
         renderer = ContentAddressedRenderProxy(
-            inner=ffmpeg_renderer,
+            inner=selected_backend,
             cache_dir=work_dir / "render_cache",
             assets_dir=assets_dir,
         )
@@ -198,10 +249,7 @@ def create_live_facade(
             renderer = renderer_override
         else:
             renderer = ContentAddressedRenderProxy(
-                inner=PythonFFmpegRenderer(
-                    assets_dir=resolved_assets,
-                    video_codec=detect_best_video_codec(),
-                ),
+                inner=_select_render_backend(resolved_assets),
                 cache_dir=work_dir / "render_cache",
                 assets_dir=resolved_assets,
             )

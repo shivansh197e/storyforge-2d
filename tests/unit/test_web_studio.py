@@ -169,11 +169,11 @@ def test_web_studio_static_assets_and_info_modes(tmp_path: Path) -> None:
     )
     assert default_client.get("/static/studio.css").status_code == 200
     assert default_client.get("/static/studio.js").status_code == 200
-    assert default_client.get("/api/studio/info").json() == {
-        "status": "ok",
-        "mode": "OFFLINE",
-        "version": "1.1.0",
-    }
+    default_info = default_client.get("/api/studio/info").json()
+    assert default_info["status"] == "ok"
+    assert default_info["mode"] == "OFFLINE"
+    assert default_info["version"] == "1.2.0"
+    assert default_info["render_backend"] in ("anicraft", "ffmpeg")
 
     live_client = TestClient(
         create_studio_app(
@@ -182,11 +182,11 @@ def test_web_studio_static_assets_and_info_modes(tmp_path: Path) -> None:
             mode="LIVE",
         )
     )
-    assert live_client.get("/api/studio/info").json() == {
-        "status": "ok",
-        "mode": "LIVE",
-        "version": "1.1.0",
-    }
+    live_info = live_client.get("/api/studio/info").json()
+    assert live_info["status"] == "ok"
+    assert live_info["mode"] == "LIVE"
+    assert live_info["version"] == "1.2.0"
+    assert live_info["render_backend"] in ("anicraft", "ffmpeg")
 
 
 def test_web_studio_episodes_list_and_storyboard(tmp_path: Path) -> None:
@@ -432,3 +432,29 @@ def test_discover_pack_cards_symlinked_public_pack(tmp_path: Path) -> None:
             "has_manifest": True,
         }
     ]
+
+
+def test_web_studio_anicraft_project_endpoint(tmp_path: Path) -> None:
+    def offline_factory(work_dir: Path):
+        return create_offline_facade(
+            work_dir,
+            width=320,
+            height=180,
+            fps=12,
+            renderer_override=FakeRenderBackend(),
+        )
+
+    work_dir = tmp_path / "studio"
+    client = TestClient(create_studio_app(work_dir, facade_factory=offline_factory))
+
+    assert client.get("/api/episodes/..%5Csecret/anicraft").status_code == 400
+    assert client.get("/api/episodes/ep-ani/anicraft").status_code == 404
+
+    project_path = work_dir / "ep-ani" / "episode.anicraft"
+    project_path.parent.mkdir(parents=True, exist_ok=True)
+    project_path.write_text('{"format":"anicraft"}', encoding="utf-8")
+
+    resp = client.get("/api/episodes/ep-ani/anicraft")
+    assert resp.status_code == 200
+    assert resp.text == '{"format":"anicraft"}'
+    assert "ep-ani.anicraft" in resp.headers.get("content-disposition", "")

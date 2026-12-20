@@ -258,6 +258,29 @@
     }
   }
 
+  async function syncAniCraftDownload(id, seq) {
+    const link = byId("download-anicraft");
+    if (!link) return;
+    if (!id) {
+      link.classList.add("hidden");
+      return;
+    }
+    const url = `/api/episodes/${encodeURIComponent(id)}/anicraft`;
+    try {
+      const response = await fetch(url);
+      if ((seq !== undefined && seq !== loadSeq) || episodeId() !== id) return;
+      if (response.ok) {
+        link.href = `${url}?t=${Date.now()}`;
+        link.download = `${id}.anicraft`;
+        link.classList.remove("hidden");
+      } else {
+        link.classList.add("hidden");
+      }
+    } catch {
+      link.classList.add("hidden");
+    }
+  }
+
   async function loadStudioInfo() {
     try {
       const info = await fetchJson("/api/studio/info");
@@ -265,8 +288,13 @@
       const mode = String(info.mode || "OFFLINE").toUpperCase();
       badge.textContent = mode;
       badge.classList.toggle("is-live", mode === "LIVE");
+      const backendBadge = byId("backend-badge");
+      if (backendBadge) {
+        const backend = String(info.render_backend || "ffmpeg").toLowerCase();
+        backendBadge.textContent = backend === "anicraft" ? "AniCraft" : "FFmpeg";
+      }
     } catch {
-      // Keep default OFFLINE badge.
+      // Keep default OFFLINE / FFmpeg badges.
     }
   }
 
@@ -284,6 +312,8 @@
     video.removeAttribute("src");
     video.load();
     setVideoReady(null);
+    const anicraftLink = byId("download-anicraft");
+    if (anicraftLink) anicraftLink.classList.add("hidden");
   }
 
   async function loadEpisode(id, hasVideoHint, options = {}) {
@@ -309,6 +339,7 @@
         video.src = videoSrc;
         video.load();
         setVideoReady(videoSrc);
+        await syncAniCraftDownload(id, seq);
       }
       if (!options.skipListRefresh) {
         await refreshEpisodes();
@@ -385,6 +416,7 @@
     byId("kpi-visemes").textContent = String(data.total_visemes ?? 0);
     setVideoReady(videoSrc || data.video_url);
     setStatus(`Mastered ${data.episode_id} (${data.total_visemes} visemes).`, data);
+    await syncAniCraftDownload(data.episode_id);
     await refreshEpisodes();
   }
 

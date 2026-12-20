@@ -12,12 +12,13 @@ from pydantic import BaseModel, Field
 
 from storyforge.application.studio_facade import StudioEngineFacade
 from storyforge.domain.errors import StudioPluginError
+from storyforge.infrastructure.anicraft_renderer import detect_anicraft_cli
 from storyforge.infrastructure.checkpoint_store import SQLiteCheckpointCaretaker
 from storyforge.infrastructure.plugin_registry import PluginRegistry
 from storyforge.presentation.factory import create_offline_facade
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-STUDIO_VERSION = "1.1.0"
+STUDIO_VERSION = "1.2.0"
 
 
 class _DraftRequest(BaseModel):
@@ -72,7 +73,13 @@ def _register_core_routes(
 
     @app.get("/api/studio/info")
     def studio_info() -> dict[str, str]:
-        return {"status": "ok", "mode": mode, "version": STUDIO_VERSION}
+        backend = "anicraft" if detect_anicraft_cli() is not None else "ffmpeg"
+        return {
+            "status": "ok",
+            "mode": mode,
+            "version": STUDIO_VERSION,
+            "render_backend": backend,
+        }
 
     @app.get("/api/style-packs")
     def style_packs() -> dict[str, list[dict[str, object]]]:
@@ -173,6 +180,8 @@ def _register_episode_routes(
         _validate_episode_id(episode_id)
         return facade.get_storyboard(episode_id)
 
+
+def _register_artifact_routes(app: FastAPI, *, work_dir: Path) -> None:
     @app.get("/api/episodes/{episode_id}/video")
     def episode_video(episode_id: str) -> FileResponse:
         _validate_episode_id(episode_id)
@@ -180,6 +189,18 @@ def _register_episode_routes(
         if not video_path.is_file():
             raise HTTPException(status_code=404, detail="Video not found")
         return FileResponse(video_path, media_type="video/mp4")
+
+    @app.get("/api/episodes/{episode_id}/anicraft")
+    def episode_anicraft(episode_id: str) -> FileResponse:
+        _validate_episode_id(episode_id)
+        project_path = work_dir / episode_id / "episode.anicraft"
+        if not project_path.is_file():
+            raise HTTPException(status_code=404, detail="AniCraft project not found")
+        return FileResponse(
+            project_path,
+            media_type="application/json",
+            filename=f"{episode_id}.anicraft",
+        )
 
 
 def create_studio_app(
@@ -210,4 +231,5 @@ def create_studio_app(
 
     _register_core_routes(app, mode=mode, public_packs_dir=public_packs_dir)
     _register_episode_routes(app, work_dir=work_dir, facade_dependency=facade_dependency)
+    _register_artifact_routes(app, work_dir=work_dir)
     return app
