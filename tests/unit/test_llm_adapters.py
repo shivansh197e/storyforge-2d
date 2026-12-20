@@ -8,6 +8,7 @@ import pytest
 from httpx import Response
 
 from storyforge.domain.errors import ProviderAuthError, ProviderRateLimitError, StudioPluginError
+from storyforge.domain.ir import EpisodeIR
 from storyforge.infrastructure.llm_adapters import GeminiLLMAdapter, NemotronLLMAdapter
 
 
@@ -191,6 +192,7 @@ class TestGeminiLLMAdapter:
         assert "Authorization" not in req.headers
         payload = json.loads(req.content)
         assert "Raw story" in str(payload)
+        assert payload["generationConfig"]["maxOutputTokens"] == 65536
 
     def test_happy_path_compile_script_to_ir(self) -> None:
         """Happy path compile_script_to_ir returns validated EpisodeIR dict."""
@@ -201,6 +203,32 @@ class TestGeminiLLMAdapter:
         result = adapter.compile_script_to_ir("Approved script", style_pack_id="pack1")
         assert result == VALID_EPISODE_IR
         assert result["episode_id"] == "ep1"
+        payload = json.loads(transport.requests[0].content)
+        assert payload["generationConfig"]["maxOutputTokens"] == 65536
+        prompt_text = payload["contents"][0]["parts"][0]["text"]
+        assert json.dumps(EpisodeIR.model_json_schema()) in prompt_text
+
+    def test_max_tokens_finish_reason_raises_truncation_error(self) -> None:
+        """finishReason MAX_TOKENS raises non-retryable truncation StudioPluginError."""
+        truncated_response = Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "finishReason": "MAX_TOKENS",
+                        "content": {"parts": [{"text": '{"episode_id": "ep1"'}]},
+                    }
+                ]
+            },
+        )
+        transport = MockTransport(truncated_response)
+        client = httpx.Client(transport=transport)
+        adapter = GeminiLLMAdapter(api_key="test-key", client=client)
+
+        with pytest.raises(StudioPluginError, match=r"truncated.*maxOutputTokens") as exc_info:
+            adapter.compile_script_to_ir("script", style_pack_id="pack1")
+
+        assert exc_info.value.retryable is False
 
     def test_compile_script_to_ir_strips_json_fences(self) -> None:
         """compile_script_to_ir strips ```json fences from response."""
@@ -369,6 +397,9 @@ class TestNemotronLLMAdapter:
         result = adapter.compile_script_to_ir("Approved script", style_pack_id="pack1")
         assert result == VALID_EPISODE_IR
         assert result["episode_id"] == "ep1"
+        payload = json.loads(transport.requests[0].content)
+        prompt_text = payload["messages"][0]["content"]
+        assert json.dumps(EpisodeIR.model_json_schema()) in prompt_text
 
     def test_compile_script_to_ir_strips_json_fences(self) -> None:
         """compile_script_to_ir strips ```json fences from response."""

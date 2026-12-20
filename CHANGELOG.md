@@ -5,6 +5,14 @@ All notable changes to StoryForge 2D are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-20
+
+### Fixed
+- Raised Gemini `maxOutputTokens` from `8192` to `65536` in both story-formatting and IR-compilation payloads to prevent truncated live `EpisodeIR` responses.
+- Embedded `EpisodeIR.model_json_schema()` in the shared compile prompt for both `GeminiLLMAdapter` and `NemotronLLMAdapter` so models emit exact schema-valid keys.
+- Detected `finishReason == "MAX_TOKENS"` in `GeminiLLMAdapter._extract_text` and raised a non-retryable `StudioPluginError` reporting `maxOutputTokens` truncation instead of a raw JSON decode error.
+- Bumped `STUDIO_VERSION` to `1.2.1` and appended `?v=1.2.1` cache-busting query strings to `/static/studio.css` and `/static/studio.js` in `index.html`.
+
 ## [1.2.0] - 2026-12-20
 
 ### Added

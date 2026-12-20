@@ -18,7 +18,7 @@ from storyforge.infrastructure.plugin_registry import PluginRegistry
 from storyforge.presentation.factory import create_offline_facade
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-STUDIO_VERSION = "1.2.0"
+STUDIO_VERSION = "1.2.1"
 
 
 class _DraftRequest(BaseModel):

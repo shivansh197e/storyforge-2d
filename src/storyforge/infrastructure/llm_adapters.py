@@ -141,6 +141,17 @@ class _BaseLLMAdapter(ILLMProvider):
             ) from err
         return data
 
+    def _build_compile_prompt(self, approved_script: str, style_pack_id: str) -> str:
+        schema_json = json.dumps(EpisodeIR.model_json_schema())
+        return (
+            f"Compile the following approved script into a valid EpisodeIR JSON object "
+            f"compatible with the style pack '{style_pack_id}'. "
+            f"Output only valid JSON matching the EpisodeIR JSON Schema below. "
+            f"Do not include markdown fences or any explanatory text.\n\n"
+            f"EPISODE_IR_SCHEMA:\n{schema_json}\n\n"
+            f"SCRIPT:\n{approved_script}"
+        )
+
     def _build_format_payload(self, raw_story: str, target_minutes: int) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -205,7 +216,14 @@ class GeminiLLMAdapter(_BaseLLMAdapter):
         candidates = response.get("candidates", [])
         if not candidates:
             return ""
-        content = candidates[0].get("content", {})
+        candidate = candidates[0]
+        if candidate.get("finishReason") == "MAX_TOKENS":
+            raise StudioPluginError(
+                "Gemini output was truncated by maxOutputTokens limit.",
+                provider=self._provider_name,
+                retryable=False,
+            )
+        content = candidate.get("content", {})
         parts = content.get("parts", [])
         return "".join(part.get("text", "") for part in parts)
 
@@ -219,22 +237,16 @@ class GeminiLLMAdapter(_BaseLLMAdapter):
         )
         return {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 8192},
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 65536},
         }
 
     def _build_compile_payload(self, approved_script: str, style_pack_id: str) -> dict[str, Any]:
-        prompt = (
-            f"Compile the following approved script into a valid EpisodeIR JSON object "
-            f"compatible with the style pack '{style_pack_id}'. "
-            f"Output only valid JSON matching the EpisodeIR schema. "
-            f"Do not include markdown fences or any explanatory text.\n\n"
-            f"SCRIPT:\n{approved_script}"
-        )
+        prompt = self._build_compile_prompt(approved_script, style_pack_id)
         return {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.1,
-                "maxOutputTokens": 8192,
+                "maxOutputTokens": 65536,
                 "responseMimeType": "application/json",
             },
         }
@@ -289,13 +301,7 @@ class NemotronLLMAdapter(_BaseLLMAdapter):
         }
 
     def _build_compile_payload(self, approved_script: str, style_pack_id: str) -> dict[str, Any]:
-        prompt = (
-            f"Compile the following approved script into a valid EpisodeIR JSON object "
-            f"compatible with the style pack '{style_pack_id}'. "
-            f"Output only valid JSON matching the EpisodeIR schema. "
-            f"Do not include markdown fences or any explanatory text.\n\n"
-            f"SCRIPT:\n{approved_script}"
-        )
+        prompt = self._build_compile_prompt(approved_script, style_pack_id)
         return {
             "model": self._model,
             "messages": [{"role": "user", "content": prompt}],

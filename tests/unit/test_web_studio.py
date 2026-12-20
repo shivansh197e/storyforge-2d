@@ -167,12 +167,15 @@ def test_web_studio_static_assets_and_info_modes(tmp_path: Path) -> None:
     default_client = TestClient(
         create_studio_app(tmp_path / "studio_default", facade_factory=offline_factory)
     )
+    index = default_client.get("/")
+    assert "/static/studio.css?v=1.2.1" in index.text
+    assert "/static/studio.js?v=1.2.1" in index.text
     assert default_client.get("/static/studio.css").status_code == 200
     assert default_client.get("/static/studio.js").status_code == 200
     default_info = default_client.get("/api/studio/info").json()
     assert default_info["status"] == "ok"
     assert default_info["mode"] == "OFFLINE"
-    assert default_info["version"] == "1.2.0"
+    assert default_info["version"] == "1.2.1"
     assert default_info["render_backend"] in ("anicraft", "ffmpeg")
 
     live_client = TestClient(
@@ -185,7 +188,7 @@ def test_web_studio_static_assets_and_info_modes(tmp_path: Path) -> None:
     live_info = live_client.get("/api/studio/info").json()
     assert live_info["status"] == "ok"
     assert live_info["mode"] == "LIVE"
-    assert live_info["version"] == "1.2.0"
+    assert live_info["version"] == "1.2.1"
     assert live_info["render_backend"] in ("anicraft", "ffmpeg")
 
 
