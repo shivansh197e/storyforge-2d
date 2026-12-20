@@ -146,8 +146,14 @@ class _BaseLLMAdapter(ILLMProvider):
         return (
             f"Compile the following approved script into a valid EpisodeIR JSON object "
             f"compatible with the style pack '{style_pack_id}'. "
-            f"Output only valid JSON matching the EpisodeIR JSON Schema below. "
-            f"Do not include markdown fences or any explanatory text.\n\n"
+            f"Output only valid JSON matching the EpisodeIR JSON Schema and semantic "
+            f"constraints below. Do not include markdown fences or any explanatory text.\n\n"
+            f"SEMANTIC_CONSTRAINTS:\n"
+            f"- width must be 1920 and height must be 1080.\n"
+            f"- camera.pan_x and camera.pan_y must be normalized floats in [-0.5, 0.5] "
+            f"(not pixels).\n"
+            f"- overlay.text max 200 chars; dialogue.text max 500 chars.\n"
+            f"- total sum of all shot duration_sec must be between 5.0 and 1200.0 seconds.\n\n"
             f"EPISODE_IR_SCHEMA:\n{schema_json}\n\n"
             f"SCRIPT:\n{approved_script}"
         )

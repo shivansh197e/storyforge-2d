@@ -5,6 +5,12 @@ All notable changes to StoryForge 2D are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-21
+
+### Fixed
+- Surfaced specific `run_validation_chain` error messages in `StoryPipeline.compile_to_ir` `ValidationError` (`EpisodeIR validation failed: <error_msg>` when non-empty).
+- Added explicit semantic validator constraints (`width=1920`/`height=1080`, normalized `camera.pan_x`/`camera.pan_y` in `[-0.5, 0.5]`, `overlay.text` max 200 chars, `dialogue.text` max 500 chars, total shot `duration_sec` in `[5.0, 1200.0]`) to `_BaseLLMAdapter._build_compile_prompt` for both Gemini and Nemotron adapters without altering `CameraMotionIR` bounds.
+
 ## [1.2.1] - 2026-12-20
 
 ### Fixed

@@ -256,7 +256,10 @@ class TestStoryPipeline:
         ir = _valid_episode_ir()
         llm.responses.compile_script_to_ir = ir.model_dump()
 
-        with pytest.raises(ValidationError, match="EpisodeIR validation failed"):
+        with pytest.raises(
+            ValidationError,
+            match="EpisodeIR validation failed: Duration too long",
+        ):
             pipeline.compile_to_ir(context, "Approved script", style_pack_id="pack1")
 
         assert context.state.name == "FAILED"

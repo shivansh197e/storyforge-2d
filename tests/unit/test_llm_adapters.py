@@ -207,6 +207,11 @@ class TestGeminiLLMAdapter:
         assert payload["generationConfig"]["maxOutputTokens"] == 65536
         prompt_text = payload["contents"][0]["parts"][0]["text"]
         assert json.dumps(EpisodeIR.model_json_schema()) in prompt_text
+        assert "width must be 1920 and height must be 1080" in prompt_text
+        assert "[-0.5, 0.5]" in prompt_text
+        assert "overlay.text max 200 chars" in prompt_text
+        assert "dialogue.text max 500 chars" in prompt_text
+        assert "5.0 and 1200.0 seconds" in prompt_text
 
     def test_max_tokens_finish_reason_raises_truncation_error(self) -> None:
         """finishReason MAX_TOKENS raises non-retryable truncation StudioPluginError."""
@@ -400,6 +405,11 @@ class TestNemotronLLMAdapter:
         payload = json.loads(transport.requests[0].content)
         prompt_text = payload["messages"][0]["content"]
         assert json.dumps(EpisodeIR.model_json_schema()) in prompt_text
+        assert "width must be 1920 and height must be 1080" in prompt_text
+        assert "[-0.5, 0.5]" in prompt_text
+        assert "overlay.text max 200 chars" in prompt_text
+        assert "dialogue.text max 500 chars" in prompt_text
+        assert "5.0 and 1200.0 seconds" in prompt_text
 
     def test_compile_script_to_ir_strips_json_fences(self) -> None:
         """compile_script_to_ir strips ```json fences from response."""

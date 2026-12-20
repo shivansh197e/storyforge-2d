@@ -182,7 +182,12 @@ class StoryPipeline:
             )
             context.fail("Validation failed: " + error_msg)
             self._save_checkpoint(context)
-            raise ValidationError("EpisodeIR validation failed", details=error_details)
+            raise ValidationError(
+                f"EpisodeIR validation failed: {error_msg}"
+                if error_msg
+                else "EpisodeIR validation failed",
+                details=error_details,
+            )
 
         context.episode_ir = episode_ir
         self._save_checkpoint(context)
