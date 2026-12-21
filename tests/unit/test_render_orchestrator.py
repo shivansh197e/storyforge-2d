@@ -489,6 +489,23 @@ class TestParallelRenderOrchestrator:
         )
         assert len(image_gen.calls) == 1
 
+        svg_assets = tmp_path / "svg_assets"
+        svg_assets.mkdir()
+        (svg_assets / "night_market.svg").write_text("<svg></svg>", encoding="utf-8")
+        svg_gen = RecordingImageGen()
+        ParallelRenderOrchestrator(
+            tts=SilentWavTTSAdapter(),
+            lipsync=HeuristicLipSyncAdapter(),
+            renderer=FakeRenderBackend(),
+            image_gen=svg_gen,
+            assets_dir=svg_assets,
+        ).render_episode(
+            _approved_context(episode_ir),
+            work_dir=tmp_path / "work3",
+            output_video_path=tmp_path / "ep3.mp4",
+        )
+        assert svg_gen.calls == []
+
     def test_silent_shots_pad_master_audio_to_full_episode_duration(
         self,
         tmp_path: Path,

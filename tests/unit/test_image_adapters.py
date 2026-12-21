@@ -13,6 +13,7 @@ from PIL import Image
 from storyforge.domain.errors import ProviderAuthError, ProviderRateLimitError, StudioPluginError
 from storyforge.domain.protocols import IImageGenStrategy
 from storyforge.infrastructure.image_adapters import (
+    GeminiSvgBackgroundAdapter,
     NanoBananaImageAdapter,
     ProceduralImageAdapter,
 )
@@ -412,3 +413,86 @@ class TestProceduralImageAdapter:
                 height=height,
                 output_path=tmp_path / "background.png",
             )
+
+
+class TestGeminiSvgBackgroundAdapter:
+    def test_generates_and_extracts_clean_svg_file(self, tmp_path: Path) -> None:
+        requests: list[httpx.Request] = []
+        svg_doc = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" '
+            'width="1920" height="1080"><rect width="1920" height="1080" fill="#112233"/></svg>'
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {"content": {"parts": [{"text": f"```svg\n{svg_doc}\n```"}]}}
+                    ]
+                },
+            )
+
+        with GeminiSvgBackgroundAdapter(
+            api_key="test-key",
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+        ) as adapter:
+            out_path = adapter.generate_background(
+                "quiet courtyard",
+                width=1920,
+                height=1080,
+                output_path=tmp_path / "assets" / "courtyard.png",
+            )
+
+        assert out_path == tmp_path / "assets" / "courtyard.svg"
+        assert out_path.read_text(encoding="utf-8") == svg_doc
+        payload = json.loads(requests[0].content)
+        assert payload["generationConfig"] == {"temperature": 0.4, "maxOutputTokens": 16384}
+        assert 'viewBox="0 0 1920 1080"' in payload["contents"][0]["parts"][0]["text"]
+
+    @pytest.mark.parametrize(
+        "malicious_svg",
+        [
+            "<svg><script>alert(1)</script></svg>",
+            '<svg><a href="javascript:alert(1)"></a></svg>',
+            "<svg><foreignObject></foreignObject></svg>",
+        ],
+    )
+    def test_rejects_disallowed_svg_tokens(self, malicious_svg: str, tmp_path: Path) -> None:
+        response = httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": malicious_svg}]}}]},
+        )
+        adapter = GeminiSvgBackgroundAdapter(
+            api_key="test-key",
+            client=httpx.Client(transport=httpx.MockTransport(lambda _r: response)),
+        )
+        with pytest.raises(StudioPluginError, match="disallowed") as exc_info:
+            adapter.generate_background("park", output_path=tmp_path / "park.png")
+        assert exc_info.value.retryable is False
+
+    def test_missing_svg_raises_retryable_plugin_error(self, tmp_path: Path) -> None:
+        response = httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "plain text only"}]}}]},
+        )
+        adapter = GeminiSvgBackgroundAdapter(
+            api_key="test-key",
+            client=httpx.Client(transport=httpx.MockTransport(lambda _r: response)),
+        )
+        with pytest.raises(StudioPluginError, match=r"<svg>") as exc_info:
+            adapter.generate_background("park", output_path=tmp_path / "park.png")
+        assert exc_info.value.retryable is True
+
+    def test_pose_sheet_delegates_to_procedural_adapter(self, tmp_path: Path) -> None:
+        adapter = GeminiSvgBackgroundAdapter(
+            api_key="test-key",
+            client=httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200))),
+        )
+        manifest = adapter.generate_pose_sheet(
+            "hero",
+            poses=("idle",),
+            output_dir=tmp_path / "poses",
+        )
+        assert manifest.pose_paths["idle"].is_file()

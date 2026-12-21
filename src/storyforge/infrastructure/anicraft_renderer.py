@@ -202,7 +202,12 @@ class AniCraftRenderBackend(IRenderBackend):
             cmds.append(
                 {
                     "cmd": "file.import",
-                    "params": {"path": str(bg_path.resolve()), "layer": "new"},
+                    "params": {
+                        "path": str(bg_path.resolve()),
+                        "x": 0,
+                        "y": 0,
+                        "layer": "new",
+                    },
                 }
             )
             cmds.append({"cmd": "layer.set_depth", "params": {"depth": 400}})
@@ -249,7 +254,11 @@ class AniCraftRenderBackend(IRenderBackend):
             )
         return cmds, shot_frames
 
-    def _safe_png(self, stem: str) -> Path | None:
+    def _safe_asset(
+        self,
+        stem: str,
+        extensions: tuple[str, ...] = (".svg", ".png"),
+    ) -> Path | None:
         if (
             not stem
             or Path(stem).is_absolute()
@@ -257,19 +266,24 @@ class AniCraftRenderBackend(IRenderBackend):
         ):
             return None
         root = self._assets_dir.resolve()
-        candidate = (self._assets_dir / f"{stem}.png").resolve()
-        if candidate.is_relative_to(root) and candidate.is_file():
-            return candidate
+        for ext in extensions:
+            candidate = (self._assets_dir / f"{stem}{ext}").resolve()
+            if candidate.is_relative_to(root) and candidate.is_file():
+                return candidate
         return None
 
+    def _safe_png(self, stem: str) -> Path | None:
+        return self._safe_asset(stem, extensions=(".png",))
+
     def _resolve_background(self, background_id: str) -> Path | None:
-        exact = self._safe_png(background_id)
+        exact = self._safe_asset(background_id, extensions=(".svg", ".png"))
         if exact is not None:
             return exact
         if self._assets_dir.is_dir():
-            for path in sorted(self._assets_dir.glob("*.png")):
-                if path.is_file():
-                    return path
+            for pattern in ("*.svg", "*.png"):
+                for path in sorted(self._assets_dir.glob(pattern)):
+                    if path.is_file():
+                        return path
         return None
 
     def _resolve_shot_poses(self, shot: Mapping[str, object]) -> list[Path]:

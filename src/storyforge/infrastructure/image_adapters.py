@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 import os
+import re
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -262,6 +263,180 @@ class NanoBananaImageAdapter(IImageGenStrategy):
             self._client = None
 
     def __enter__(self) -> NanoBananaImageAdapter:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: object | None,
+    ) -> None:
+        self.close()
+
+
+class GeminiSvgBackgroundAdapter(IImageGenStrategy):
+    """Generate layered 2D flat-vector SVG backgrounds via Gemini text models."""
+
+    _PROVIDER = "gemini_svg"
+    _SVG_PATTERN = re.compile(r"<svg\b[^>]*>.*?</svg>", re.IGNORECASE | re.DOTALL)
+    _DISALLOWED_TOKENS = ("<script", "javascript:", "foreignobject")
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        *,
+        model: str = "gemini-helium",
+        env_var: str = "GEMINI_API_KEY",
+        client: httpx.Client | None = None,
+    ) -> None:
+        resolved_key = api_key or os.getenv(env_var) or ""
+        if not resolved_key.strip():
+            raise ProviderAuthError(
+                f"API key not provided for Gemini SVG generation. Set {env_var} or pass api_key.",
+                provider=self._PROVIDER,
+            )
+        self._api_key = resolved_key
+        self._model = model
+        self._base_url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent"
+        )
+        self._owns_client = client is None
+        self._client: httpx.Client | None = client or httpx.Client(timeout=90.0)
+
+    def generate_pose_sheet(
+        self,
+        prompt: str,
+        *,
+        poses: tuple[str, ...],
+        output_dir: Path,
+    ) -> CharacterRigManifest:
+        """Delegate character pose generation to the offline procedural adapter."""
+        return ProceduralImageAdapter().generate_pose_sheet(
+            prompt,
+            poses=poses,
+            output_dir=output_dir,
+        )
+
+    def generate_background(
+        self,
+        prompt: str,
+        *,
+        width: int = 1920,
+        height: int = 1080,
+        output_path: Path,
+    ) -> Path:
+        """Generate a clean SVG background and save it beside output_path as .svg."""
+        svg_prompt = (
+            f"Create a rich, layered 2D flat-vector cartoon background SVG for: {prompt}\n"
+            f'The root tag must use exact attributes: xmlns="http://www.w3.org/2000/svg" '
+            f'viewBox="0 0 {width} {height}" width="{width}" height="{height}".\n'
+            "Use clean geometric shapes, gradients, lighting, and scenery matching the prompt. "
+            "No <script>, no external <image> links, no <text>, and no markdown fences."
+        )
+        payload: dict[str, Any] = {
+            "contents": [{"role": "user", "parts": [{"text": svg_prompt}]}],
+            "generationConfig": {"temperature": 0.4, "maxOutputTokens": 16384},
+        }
+        response = self._make_request(payload)
+        svg = self._extract_svg(response)
+        svg_path = output_path.with_suffix(".svg")
+        svg_path.parent.mkdir(parents=True, exist_ok=True)
+        svg_path.write_text(svg, encoding="utf-8")
+        return svg_path
+
+    def _make_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._client is None:
+            raise StudioPluginError(
+                "HTTP client is closed.", provider=self._PROVIDER, retryable=False
+            )
+        try:
+            response = self._client.post(
+                self._base_url,
+                json=payload,
+                headers={
+                    "x-goog-api-key": self._api_key,
+                    "Content-Type": "application/json",
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+        except httpx.HTTPStatusError as err:
+            raise self._http_error(err) from err
+        except httpx.HTTPError as err:
+            raise StudioPluginError(
+                f"Gemini SVG network error: {err}",
+                provider=self._PROVIDER,
+                retryable=True,
+            ) from err
+        except ValueError as err:
+            raise StudioPluginError(
+                f"Invalid JSON Gemini SVG response: {err}",
+                provider=self._PROVIDER,
+                retryable=False,
+            ) from err
+        if not isinstance(data, dict):
+            raise StudioPluginError(
+                "Invalid Gemini SVG response: expected a JSON object.",
+                provider=self._PROVIDER,
+                retryable=False,
+            )
+        return data
+
+    def _http_error(self, error: httpx.HTTPStatusError) -> StudioPluginError:
+        status = error.response.status_code
+        if status in (401, 403):
+            return ProviderAuthError(
+                f"Gemini SVG authentication failed: {error.response.text}",
+                provider=self._PROVIDER,
+            )
+        if status == 429 or 500 <= status <= 599:
+            return ProviderRateLimitError(
+                f"Gemini SVG rate limit or server error: {error.response.text}",
+                provider=self._PROVIDER,
+            )
+        return StudioPluginError(
+            f"Gemini SVG HTTP error {status}: {error.response.text}",
+            provider=self._PROVIDER,
+            retryable=False,
+        )
+
+    def _extract_svg(self, response: dict[str, Any]) -> str:
+        candidates = response.get("candidates")
+        parts: list[Any] = []
+        if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict):
+            content = candidates[0].get("content")
+            if isinstance(content, dict) and isinstance(content.get("parts"), list):
+                parts = content["parts"]
+        text = "".join(
+            part.get("text", "")
+            for part in parts
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+        match = self._SVG_PATTERN.search(text)
+        if match is None:
+            raise StudioPluginError(
+                "Gemini SVG response did not contain a valid <svg>...</svg> document.",
+                provider=self._PROVIDER,
+                retryable=True,
+            )
+        svg = match.group(0)
+        lowered = svg.lower()
+        if any(token in lowered for token in self._DISALLOWED_TOKENS):
+            raise StudioPluginError(
+                "Generated SVG contains disallowed executable or foreign content.",
+                provider=self._PROVIDER,
+                retryable=False,
+            )
+        return svg
+
+    def close(self) -> None:
+        """Close the HTTP client only when this adapter owns it."""
+        if self._owns_client and self._client is not None:
+            self._client.close()
+            self._client = None
+
+    def __enter__(self) -> GeminiSvgBackgroundAdapter:
         return self
 
     def __exit__(

@@ -10,7 +10,12 @@ from storyforge.application.render_orchestrator import ParallelRenderOrchestrato
 from storyforge.application.story_pipeline import StoryPipeline
 from storyforge.application.studio_facade import StudioEngineFacade
 from storyforge.domain.errors import StudioPluginError
-from storyforge.domain.protocols import ILipSyncEngine, ILLMProvider, IRenderBackend
+from storyforge.domain.protocols import (
+    IImageGenStrategy,
+    ILipSyncEngine,
+    ILLMProvider,
+    IRenderBackend,
+)
 from storyforge.infrastructure.ai_proxy import CachingRetryLLMProxy
 from storyforge.infrastructure.anicraft_renderer import (
     AniCraftRenderBackend,
@@ -20,6 +25,7 @@ from storyforge.infrastructure.checkpoint_store import SQLiteCheckpointCaretaker
 from storyforge.infrastructure.ffmpeg_renderer import PythonFFmpegRenderer
 from storyforge.infrastructure.frame_pipe import detect_best_video_codec
 from storyforge.infrastructure.image_adapters import (
+    GeminiSvgBackgroundAdapter,
     NanoBananaImageAdapter,
     ProceduralImageAdapter,
 )
@@ -241,13 +247,27 @@ def create_live_facade(
         tts_model = os.getenv("STORYFORGE_TTS_MODEL")
         tts = GeminiTTSAdapter(model=tts_model) if tts_model else GeminiTTSAdapter()
         stack.callback(tts.close)
-        image_model = os.getenv("STORYFORGE_IMAGE_MODEL")
-        image_gen = (
-            NanoBananaImageAdapter(model=image_model)
-            if image_model
-            else NanoBananaImageAdapter()
-        )
-        stack.callback(image_gen.close)
+        image_provider = os.getenv("STORYFORGE_IMAGE_PROVIDER", "svg").strip().lower() or "svg"
+        image_gen: IImageGenStrategy
+        if image_provider == "svg":
+            image_gen = (
+                GeminiSvgBackgroundAdapter(model=llm_model)
+                if llm_model
+                else GeminiSvgBackgroundAdapter()
+            )
+        elif image_provider == "gemini":
+            image_model = os.getenv("STORYFORGE_IMAGE_MODEL")
+            image_gen = (
+                NanoBananaImageAdapter(model=image_model)
+                if image_model
+                else NanoBananaImageAdapter()
+            )
+        elif image_provider == "procedural":
+            image_gen = ProceduralImageAdapter()
+        else:
+            raise ValueError(f"Unsupported image provider: {image_provider}")
+        if isinstance(image_gen, (GeminiSvgBackgroundAdapter, NanoBananaImageAdapter)):
+            stack.callback(image_gen.close)
         lipsync: ILipSyncEngine = (
             RhubarbLipSyncAdapter()
             if shutil.which("rhubarb") is not None

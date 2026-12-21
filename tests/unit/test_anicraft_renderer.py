@@ -265,3 +265,33 @@ def test_real_anicraft_cli_smoke(tmp_path: Path) -> None:
     assert result.chunk_path.is_file()
     assert result.chunk_path.stat().st_size > 0
     assert Path(str(result.metadata["project_path"])).is_file()
+
+
+def test_build_scene_commands_prefers_svg_and_aligns_origin(tmp_path: Path) -> None:
+    assets_dir = tmp_path / "assets"
+    _make_png(assets_dir / "room.png")
+    svg_path = assets_dir / "room.svg"
+    svg_path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"></svg>',
+        encoding="utf-8",
+    )
+
+    backend = AniCraftRenderBackend(
+        cli_path=tmp_path / "anicraft-cli",
+        assets_dir=assets_dir,
+        width=640,
+        height=360,
+        fps=12,
+    )
+    commands = backend.build_scene_commands(
+        {
+            "scene_id": "sc1",
+            "shots": [{"shot_id": "sh1", "duration_sec": 1.0, "background_id": "room"}],
+        },
+        output_video_path=tmp_path / "out.mp4",
+    )
+    bg_import = commands[1]
+    assert bg_import == {
+        "cmd": "file.import",
+        "params": {"path": str(svg_path.resolve()), "x": 0, "y": 0, "layer": "new"},
+    }

@@ -143,8 +143,9 @@ class ParallelRenderOrchestrator:
                 if any(token in bg_id for token in ("/", "\\", "..")):
                     continue
                 seen.add(bg_id)
-                target = self._assets_dir / f"{bg_id}.png"
-                if target.is_file():
+                target_svg = self._assets_dir / f"{bg_id}.svg"
+                target_png = self._assets_dir / f"{bg_id}.png"
+                if target_svg.is_file() or target_png.is_file():
                     continue
                 self._image_gen.generate_background(
                     prompt=(
@@ -153,7 +154,7 @@ class ParallelRenderOrchestrator:
                     ),
                     width=1920,
                     height=1080,
-                    output_path=target,
+                    output_path=target_png,
                 )
 
     def _synthesize_dialogue(
