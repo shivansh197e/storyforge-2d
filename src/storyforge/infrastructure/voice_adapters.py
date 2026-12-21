@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import math
 import os
 import struct
@@ -14,6 +15,49 @@ import httpx
 
 from storyforge.domain.errors import ProviderAuthError, ProviderRateLimitError, StudioPluginError
 from storyforge.domain.protocols import ITTSProvider, SynthesizedAudio
+
+_PREBUILT_VOICES: tuple[str, ...] = (
+    "Kore",
+    "Puck",
+    "Zephyr",
+    "Charon",
+    "Aoede",
+    "Fenrir",
+    "Leda",
+    "Orus",
+    "Callirrhoe",
+    "Autonoe",
+    "Enceladus",
+    "Iapetus",
+    "Umbriel",
+    "Algieba",
+    "Despina",
+    "Erinome",
+    "Algenib",
+    "Rasalgethi",
+    "Laomedeia",
+    "Achernar",
+    "Alnilam",
+    "Schedar",
+    "Gacrux",
+    "Pulcherrima",
+    "Achird",
+    "Zubenelgenubi",
+    "Vindemiatrix",
+    "Sadachbia",
+    "Sadaltager",
+    "Sulafat",
+)
+_PREBUILT_VOICE_MAP = {voice.lower(): voice for voice in _PREBUILT_VOICES}
+
+
+def _resolve_voice_name(voice_id: str) -> str:
+    """Resolve a speaker ID to a canonical Gemini TTS prebuilt voice name."""
+    normalized = voice_id.strip().lower()
+    if normalized in _PREBUILT_VOICE_MAP:
+        return _PREBUILT_VOICE_MAP[normalized]
+    digest = hashlib.sha256(normalized.encode("utf-8")).digest()
+    return _PREBUILT_VOICES[int.from_bytes(digest, "big") % len(_PREBUILT_VOICES)]
 
 
 class GeminiTTSAdapter(ITTSProvider):
@@ -65,7 +109,9 @@ class GeminiTTSAdapter(ITTSProvider):
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {
-                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_id}}
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {"voiceName": _resolve_voice_name(voice_id)}
+                    }
                 },
             },
         }

@@ -12,7 +12,12 @@ import httpx
 import pytest
 
 from storyforge.domain.errors import ProviderAuthError, ProviderRateLimitError, StudioPluginError
-from storyforge.infrastructure.voice_adapters import GeminiTTSAdapter, SilentWavTTSAdapter
+from storyforge.infrastructure.voice_adapters import (
+    _PREBUILT_VOICES,
+    GeminiTTSAdapter,
+    SilentWavTTSAdapter,
+    _resolve_voice_name,
+)
 
 
 def _wav_bytes(*, sample_rate: int = 16000, frame_count: int = 8000) -> bytes:
@@ -108,7 +113,9 @@ class TestGeminiTTSAdapter:
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {
                     "voiceConfig": {
-                        "prebuiltVoiceConfig": {"voiceName": "generic-voice"}
+                        "prebuiltVoiceConfig": {
+                            "voiceName": _resolve_voice_name("generic-voice")
+                        }
                     }
                 },
             },
@@ -287,6 +294,16 @@ class TestGeminiTTSAdapter:
                 output_path=tmp_path / "dialogue.wav",
             )
         assert exc_info.value.retryable is False
+
+    def test_resolve_voice_name_canonical_and_deterministic(self) -> None:
+        assert _resolve_voice_name("kore") == "Kore"
+        assert _resolve_voice_name("  PUCK ") == "Puck"
+        assert _resolve_voice_name("Zephyr") == "Zephyr"
+
+        first = _resolve_voice_name("meera")
+        second = _resolve_voice_name("  MEERA  ")
+        assert first in _PREBUILT_VOICES
+        assert first == second
 
     def test_context_manager_closes_only_owned_client(self, tmp_path: Path) -> None:
         external_client = httpx.Client(
