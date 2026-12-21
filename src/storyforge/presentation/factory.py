@@ -15,6 +15,7 @@ from storyforge.domain.protocols import (
     ILipSyncEngine,
     ILLMProvider,
     IRenderBackend,
+    ITTSProvider,
 )
 from storyforge.infrastructure.ai_proxy import CachingRetryLLMProxy
 from storyforge.infrastructure.anicraft_renderer import (
@@ -35,7 +36,11 @@ from storyforge.infrastructure.lipsync_adapters import (
 )
 from storyforge.infrastructure.llm_adapters import GeminiLLMAdapter, NemotronLLMAdapter
 from storyforge.infrastructure.render_cache import ContentAddressedRenderProxy
-from storyforge.infrastructure.voice_adapters import GeminiTTSAdapter, SilentWavTTSAdapter
+from storyforge.infrastructure.voice_adapters import (
+    EdgeTTSAdapter,
+    GeminiTTSAdapter,
+    SilentWavTTSAdapter,
+)
 
 
 def _load_dotenv(env_path: Path = Path(".env")) -> None:
@@ -217,6 +222,44 @@ def create_offline_facade(
     return facade, store
 
 
+def _select_live_tts(stack: ExitStack) -> ITTSProvider:
+    tts_provider = os.getenv("STORYFORGE_TTS_PROVIDER", "edge").strip().lower() or "edge"
+    if tts_provider == "edge":
+        return EdgeTTSAdapter()
+    if tts_provider == "gemini":
+        tts_model = os.getenv("STORYFORGE_TTS_MODEL")
+        tts = GeminiTTSAdapter(model=tts_model) if tts_model else GeminiTTSAdapter()
+        stack.callback(tts.close)
+        return tts
+    if tts_provider == "silent":
+        return SilentWavTTSAdapter()
+    raise ValueError(f"Unsupported TTS provider: {tts_provider}")
+
+
+def _select_live_image_gen(llm_model: str | None, stack: ExitStack) -> IImageGenStrategy:
+    image_provider = os.getenv("STORYFORGE_IMAGE_PROVIDER", "svg").strip().lower() or "svg"
+    if image_provider == "svg":
+        svg_gen = (
+            GeminiSvgBackgroundAdapter(model=llm_model)
+            if llm_model
+            else GeminiSvgBackgroundAdapter()
+        )
+        stack.callback(svg_gen.close)
+        return svg_gen
+    if image_provider == "gemini":
+        image_model = os.getenv("STORYFORGE_IMAGE_MODEL")
+        nano_gen = (
+            NanoBananaImageAdapter(model=image_model)
+            if image_model
+            else NanoBananaImageAdapter()
+        )
+        stack.callback(nano_gen.close)
+        return nano_gen
+    if image_provider == "procedural":
+        return ProceduralImageAdapter()
+    raise ValueError(f"Unsupported image provider: {image_provider}")
+
+
 def create_live_facade(
     work_dir: Path,
     *,
@@ -244,30 +287,8 @@ def create_live_facade(
             raise ValueError(f"Unsupported LLM provider: {provider_name}")
         stack.callback(llm.close)
 
-        tts_model = os.getenv("STORYFORGE_TTS_MODEL")
-        tts = GeminiTTSAdapter(model=tts_model) if tts_model else GeminiTTSAdapter()
-        stack.callback(tts.close)
-        image_provider = os.getenv("STORYFORGE_IMAGE_PROVIDER", "svg").strip().lower() or "svg"
-        image_gen: IImageGenStrategy
-        if image_provider == "svg":
-            image_gen = (
-                GeminiSvgBackgroundAdapter(model=llm_model)
-                if llm_model
-                else GeminiSvgBackgroundAdapter()
-            )
-        elif image_provider == "gemini":
-            image_model = os.getenv("STORYFORGE_IMAGE_MODEL")
-            image_gen = (
-                NanoBananaImageAdapter(model=image_model)
-                if image_model
-                else NanoBananaImageAdapter()
-            )
-        elif image_provider == "procedural":
-            image_gen = ProceduralImageAdapter()
-        else:
-            raise ValueError(f"Unsupported image provider: {image_provider}")
-        if isinstance(image_gen, (GeminiSvgBackgroundAdapter, NanoBananaImageAdapter)):
-            stack.callback(image_gen.close)
+        tts = _select_live_tts(stack)
+        image_gen = _select_live_image_gen(llm_model, stack)
         lipsync: ILipSyncEngine = (
             RhubarbLipSyncAdapter()
             if shutil.which("rhubarb") is not None

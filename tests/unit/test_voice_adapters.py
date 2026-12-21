@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import struct
+import subprocess
 import wave
 from io import BytesIO
 from pathlib import Path
@@ -12,10 +13,13 @@ import httpx
 import pytest
 
 from storyforge.domain.errors import ProviderAuthError, ProviderRateLimitError, StudioPluginError
+from storyforge.infrastructure import voice_adapters
 from storyforge.infrastructure.voice_adapters import (
     _PREBUILT_VOICES,
+    EdgeTTSAdapter,
     GeminiTTSAdapter,
     SilentWavTTSAdapter,
+    _resolve_edge_voice,
     _resolve_voice_name,
 )
 
@@ -395,3 +399,127 @@ class TestSilentWavTTSAdapter:
     ) -> None:
         with pytest.raises(ValueError):
             SilentWavTTSAdapter(**options)
+
+
+class TestEdgeTTSAdapter:
+    def test_resolve_edge_voice_passthrough_and_deterministic_hash(self) -> None:
+        assert _resolve_edge_voice("hi-IN-SwaraNeural") == "hi-IN-SwaraNeural"
+        assert _resolve_edge_voice("  en-US-AriaNeural ") == "en-US-AriaNeural"
+        first = _resolve_edge_voice("meera")
+        second = _resolve_edge_voice("  MEERA ")
+        assert first in EdgeTTSAdapter._DEFAULT_VOICES
+        assert first == second
+
+    def test_synthesizes_mp3_converts_to_wav_and_cleans_temp_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        captured: dict[str, object] = {}
+
+        class _FakeCommunicate:
+            def __init__(self, text: str, voice: str) -> None:
+                captured["text"] = text
+                captured["voice"] = voice
+
+            def save_sync(self, audio_fname: str) -> None:
+                mp3_path = Path(audio_fname)
+                captured["tmp_mp3"] = mp3_path
+                mp3_path.write_bytes(b"fake-mp3")
+
+        def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            captured["command"] = command
+            out_path = Path(command[-1])
+            out_path.write_bytes(_wav_bytes(sample_rate=24000, frame_count=12000))
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(voice_adapters.edge_tts, "Communicate", _FakeCommunicate)
+        monkeypatch.setattr(voice_adapters.subprocess, "run", fake_run)
+
+        output_path = tmp_path / "audio" / "line.wav"
+        result = EdgeTTSAdapter().synthesize_dialogue(
+            "Hello world",
+            voice_id="hi-IN-MadhurNeural",
+            output_path=output_path,
+        )
+
+        assert captured["text"] == "Hello world"
+        assert captured["voice"] == "hi-IN-MadhurNeural"
+        assert captured["command"] == [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(captured["tmp_mp3"]),
+            "-ac",
+            "1",
+            "-ar",
+            "24000",
+            "-sample_fmt",
+            "s16",
+            str(output_path),
+        ]
+        assert not Path(str(captured["tmp_mp3"])).exists()
+        assert result.audio_path == output_path
+        assert result.duration_ms == 500
+        assert result.sample_rate == 24000
+        assert result.visemes == ()
+
+    def test_wraps_edge_tts_and_ffmpeg_failures_and_cleans_temp_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        temp_paths: list[Path] = []
+
+        class _FailingCommunicate:
+            def __init__(self, text: str, voice: str) -> None:
+                pass
+
+            def save_sync(self, audio_fname: str) -> None:
+                temp_paths.append(Path(audio_fname))
+                raise RuntimeError("socket timeout")
+
+        monkeypatch.setattr(voice_adapters.edge_tts, "Communicate", _FailingCommunicate)
+        with pytest.raises(StudioPluginError, match="socket timeout") as exc_info:
+            EdgeTTSAdapter().synthesize_dialogue(
+                "Hello",
+                voice_id="meera",
+                output_path=tmp_path / "err1.wav",
+            )
+        assert exc_info.value.provider == "edge_tts"
+        assert not temp_paths[-1].exists()
+
+        class _OkCommunicate:
+            def __init__(self, text: str, voice: str) -> None:
+                pass
+
+            def save_sync(self, audio_fname: str) -> None:
+                path = Path(audio_fname)
+                temp_paths.append(path)
+                path.write_bytes(b"mp3")
+
+        def failing_ffmpeg(
+            command: list[str], **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="bad codec")
+
+        monkeypatch.setattr(voice_adapters.edge_tts, "Communicate", _OkCommunicate)
+        monkeypatch.setattr(voice_adapters.subprocess, "run", failing_ffmpeg)
+        with pytest.raises(StudioPluginError, match="bad codec") as exc_ff:
+            EdgeTTSAdapter().synthesize_dialogue(
+                "Hello",
+                voice_id="meera",
+                output_path=tmp_path / "err2.wav",
+            )
+        assert exc_ff.value.provider == "edge_tts"
+        assert not temp_paths[-1].exists()
+
+    def test_rejects_blank_dialogue_and_invalid_sample_rate(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="sample_rate must be positive"):
+            EdgeTTSAdapter(sample_rate=0)
+        with pytest.raises(ValueError, match="Dialogue text cannot be empty"):
+            EdgeTTSAdapter().synthesize_dialogue(
+                "  ",
+                voice_id="meera",
+                output_path=tmp_path / "blank.wav",
+            )

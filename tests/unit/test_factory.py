@@ -11,6 +11,11 @@ from storyforge.infrastructure.image_adapters import (
     NanoBananaImageAdapter,
     ProceduralImageAdapter,
 )
+from storyforge.infrastructure.voice_adapters import (
+    EdgeTTSAdapter,
+    GeminiTTSAdapter,
+    SilentWavTTSAdapter,
+)
 from storyforge.presentation import factory
 from storyforge.presentation.factory import create_live_facade
 
@@ -97,3 +102,49 @@ def test_create_live_facade_honors_gemini_procedural_and_invalid_image_provider(
     monkeypatch.setenv("STORYFORGE_IMAGE_PROVIDER", "unknown-provider")
     with pytest.raises(ValueError, match="Unsupported image provider"):
         create_live_facade(tmp_path / "live_bad", renderer_override=_NoopRenderer())
+
+
+def test_create_live_facade_tts_provider_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("STORYFORGE_LLM_PROVIDER", "gemini")
+    monkeypatch.delenv("STORYFORGE_TTS_PROVIDER", raising=False)
+    monkeypatch.setattr(factory.shutil, "which", lambda _name: None)
+
+    facade_default, closer_default = create_live_facade(
+        tmp_path / "tts_default",
+        renderer_override=_NoopRenderer(),
+    )
+    try:
+        assert isinstance(facade_default._render_orchestrator._tts, EdgeTTSAdapter)
+    finally:
+        closer_default.close()
+
+    monkeypatch.setenv("STORYFORGE_TTS_PROVIDER", "gemini")
+    facade_gem, closer_gem = create_live_facade(
+        tmp_path / "tts_gem",
+        renderer_override=_NoopRenderer(),
+    )
+    tts_gem = facade_gem._render_orchestrator._tts
+    try:
+        assert isinstance(tts_gem, GeminiTTSAdapter)
+    finally:
+        closer_gem.close()
+    assert tts_gem._client is None
+
+    monkeypatch.setenv("STORYFORGE_TTS_PROVIDER", "silent")
+    facade_silent, closer_silent = create_live_facade(
+        tmp_path / "tts_silent",
+        renderer_override=_NoopRenderer(),
+    )
+    try:
+        assert isinstance(facade_silent._render_orchestrator._tts, SilentWavTTSAdapter)
+    finally:
+        closer_silent.close()
+
+    monkeypatch.setenv("STORYFORGE_TTS_PROVIDER", "unknown-tts")
+    with pytest.raises(ValueError, match="Unsupported TTS provider"):
+        create_live_facade(tmp_path / "tts_bad", renderer_override=_NoopRenderer())

@@ -7,10 +7,13 @@ import hashlib
 import math
 import os
 import struct
+import subprocess
+import tempfile
 import wave
 from pathlib import Path
 from typing import Any
 
+import edge_tts
 import httpx
 
 from storyforge.domain.errors import ProviderAuthError, ProviderRateLimitError, StudioPluginError
@@ -58,6 +61,132 @@ def _resolve_voice_name(voice_id: str) -> str:
         return _PREBUILT_VOICE_MAP[normalized]
     digest = hashlib.sha256(normalized.encode("utf-8")).digest()
     return _PREBUILT_VOICES[int.from_bytes(digest, "big") % len(_PREBUILT_VOICES)]
+
+
+def _read_wav_metadata(output_path: Path, provider: str) -> tuple[int, int]:
+    try:
+        with wave.open(str(output_path), "rb") as wav_file:
+            frame_count = wav_file.getnframes()
+            sample_rate = wav_file.getframerate()
+        duration_ms = round(frame_count / sample_rate * 1000)
+    except (OSError, EOFError, wave.Error, ZeroDivisionError) as err:
+        raise StudioPluginError(
+            "Generated audio is not a valid WAV file.",
+            provider=provider,
+            retryable=False,
+        ) from err
+    return duration_ms, sample_rate
+
+
+def _resolve_edge_voice(voice_id: str) -> str:
+    """Pass through Neural voice IDs or hash arbitrary speaker IDs deterministically."""
+    stripped = voice_id.strip()
+    if stripped.endswith("Neural"):
+        return stripped
+    digest = hashlib.sha256(stripped.lower().encode("utf-8")).digest()
+    return EdgeTTSAdapter._DEFAULT_VOICES[
+        int.from_bytes(digest, "big") % len(EdgeTTSAdapter._DEFAULT_VOICES)
+    ]
+
+
+class EdgeTTSAdapter(ITTSProvider):
+    """Synthesize dialogue via free Edge Neural TTS and convert to PCM WAV with FFmpeg."""
+
+    _PROVIDER = "edge_tts"
+    _DEFAULT_VOICES: tuple[str, ...] = (
+        "hi-IN-MadhurNeural",
+        "hi-IN-SwaraNeural",
+        "en-IN-PrabhatNeural",
+        "en-IN-NeerjaNeural",
+    )
+
+    def __init__(
+        self,
+        *,
+        sample_rate: int = 24000,
+        ffmpeg_bin: str = "ffmpeg",
+    ) -> None:
+        if sample_rate <= 0:
+            raise ValueError("sample_rate must be positive")
+        self._sample_rate = sample_rate
+        self._ffmpeg_bin = ffmpeg_bin
+
+    def synthesize_dialogue(
+        self,
+        text: str,
+        *,
+        voice_id: str,
+        output_path: Path,
+        emotion: str = "neutral",
+    ) -> SynthesizedAudio:
+        """Synthesize dialogue to a temporary MP3 and convert to mono 16-bit PCM WAV."""
+        if not text.strip():
+            raise ValueError("Dialogue text cannot be empty")
+        voice = _resolve_edge_voice(voice_id)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            suffix=".mp3",
+            dir=output_path.parent,
+            delete=False,
+        ) as handle:
+            tmp_mp3 = Path(handle.name)
+        try:
+            self._save_edge_mp3(text, voice, tmp_mp3)
+            self._convert_mp3_to_wav(tmp_mp3, output_path)
+            duration_ms, sample_rate = _read_wav_metadata(output_path, self._PROVIDER)
+            return SynthesizedAudio(
+                audio_path=output_path,
+                duration_ms=duration_ms,
+                sample_rate=sample_rate,
+                visemes=(),
+            )
+        finally:
+            tmp_mp3.unlink(missing_ok=True)
+
+    def _save_edge_mp3(self, text: str, voice: str, tmp_mp3: Path) -> None:
+        try:
+            edge_tts.Communicate(text, voice).save_sync(str(tmp_mp3))
+        except Exception as err:
+            raise StudioPluginError(
+                f"Edge TTS synthesis failed: {err}",
+                provider=self._PROVIDER,
+                retryable=True,
+            ) from err
+
+    def _convert_mp3_to_wav(self, tmp_mp3: Path, output_path: Path) -> None:
+        command = [
+            self._ffmpeg_bin,
+            "-y",
+            "-i",
+            str(tmp_mp3),
+            "-ac",
+            "1",
+            "-ar",
+            str(self._sample_rate),
+            "-sample_fmt",
+            "s16",
+            str(output_path),
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except OSError as err:
+            raise StudioPluginError(
+                f"FFmpeg execution failed: {err}",
+                provider=self._PROVIDER,
+                retryable=False,
+            ) from err
+        if completed.returncode != 0:
+            stderr = (completed.stderr or "").strip() or "unknown error"
+            raise StudioPluginError(
+                f"FFmpeg conversion failed (exit {completed.returncode}): {stderr}",
+                provider=self._PROVIDER,
+                retryable=False,
+            )
 
 
 class GeminiTTSAdapter(ITTSProvider):
@@ -121,7 +250,7 @@ class GeminiTTSAdapter(ITTSProvider):
             output_path.write_bytes(audio_bytes)
         else:
             self._write_pcm_wav(audio_bytes, output_path)
-        duration_ms, sample_rate = self._read_wav_metadata(output_path)
+        duration_ms, sample_rate = _read_wav_metadata(output_path, self._PROVIDER)
         return SynthesizedAudio(
             audio_path=output_path,
             duration_ms=duration_ms,
@@ -219,16 +348,6 @@ class GeminiTTSAdapter(ITTSProvider):
             wav_file.setsampwidth(2)
             wav_file.setframerate(self._sample_rate)
             wav_file.writeframes(audio_bytes)
-
-    def _read_wav_metadata(self, output_path: Path) -> tuple[int, int]:
-        try:
-            with wave.open(str(output_path), "rb") as wav_file:
-                frame_count = wav_file.getnframes()
-                sample_rate = wav_file.getframerate()
-            duration_ms = round(frame_count / sample_rate * 1000)
-        except (OSError, EOFError, wave.Error, ZeroDivisionError) as err:
-            raise self._malformed_response("Generated audio is not a valid WAV file.") from err
-        return duration_ms, sample_rate
 
     def _malformed_response(self, message: str) -> StudioPluginError:
         return StudioPluginError(message, provider=self._PROVIDER, retryable=False)

@@ -125,6 +125,7 @@ def test_live_facade_loads_dotenv_preserves_shell_and_closes_http_clients(
         encoding="utf-8",
     )
     monkeypatch.setenv("STORYFORGE_LLM_PROVIDER", "nemotron")
+    monkeypatch.setenv("STORYFORGE_TTS_PROVIDER", "gemini")
     for name in (
         "STORYFORGE_LLM_MODEL",
         "STORYFORGE_TTS_MODEL",
