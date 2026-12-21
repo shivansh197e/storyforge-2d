@@ -19,6 +19,8 @@ from storyforge.domain.ir import (
     ShotIR,
 )
 from storyforge.domain.protocols import (
+    CharacterRigManifest,
+    IImageGenStrategy,
     IRenderBackend,
     ITTSProvider,
     RenderChunkResult,
@@ -222,13 +224,21 @@ class TestParallelRenderOrchestrator:
             )
         )
         assert all(path.is_file() for path in expected_audio_paths)
-        expected_frames = b"".join(_read_wav_frames(path) for path in expected_audio_paths)
+        half_shot_silence = b"\x00\x00" * 12000
+        expected_frames = (
+            _read_wav_frames(expected_audio_paths[0])
+            + _read_wav_frames(expected_audio_paths[1])
+            + _read_wav_frames(expected_audio_paths[2])
+            + half_shot_silence
+            + _read_wav_frames(expected_audio_paths[3])
+            + half_shot_silence
+        )
         with wave.open(str(result.master_audio_path), "rb") as master_audio:
             assert master_audio.getnchannels() == 1
             assert master_audio.getsampwidth() == 2
             assert master_audio.getframerate() == 24000
-            assert master_audio.getnframes() == 48000
-            assert master_audio.readframes(48000) == expected_frames
+            assert master_audio.getnframes() == 72000
+            assert master_audio.readframes(72000) == expected_frames
 
         assert result.episode_id == "episode-1"
         assert result.output_video_path == output_video_path
@@ -314,7 +324,14 @@ class TestParallelRenderOrchestrator:
 
         fallback_path = work_dir / "audio" / "fallback_narration.wav"
         assert fallback_path.is_file()
-        assert result.master_audio_path.read_bytes() == fallback_path.read_bytes()
+        fallback_frames = _read_wav_frames(fallback_path)
+        with wave.open(str(result.master_audio_path), "rb") as master_audio:
+            assert master_audio.getnframes() == 72000
+            master_frames = master_audio.readframes(72000)
+        assert master_frames.startswith(fallback_frames)
+        assert master_frames[len(fallback_frames) :] == b"\x00\x00" * (
+            72000 - len(fallback_frames) // 2
+        )
         assert result.total_visemes == 7
 
     def test_concurrent_tts_preserves_dialogue_audio_order(self, tmp_path: Path) -> None:
@@ -345,7 +362,15 @@ class TestParallelRenderOrchestrator:
                 "scene-c_shot-c1_0.wav",
             )
         )
-        expected_frames = b"".join(_read_wav_frames(path) for path in audio_paths)
+        half_shot_silence = b"\x00\x00" * 12000
+        expected_frames = (
+            _read_wav_frames(audio_paths[0])
+            + _read_wav_frames(audio_paths[1])
+            + _read_wav_frames(audio_paths[2])
+            + half_shot_silence
+            + _read_wav_frames(audio_paths[3])
+            + half_shot_silence
+        )
         assert _read_wav_frames(result.master_audio_path) == expected_frames
         assert tts.max_active >= 2
         assert tts.completion_order[0] != "first"
@@ -370,3 +395,150 @@ class TestParallelRenderOrchestrator:
                 renderer=FakeRenderBackend(),
                 max_workers=max_workers,
             )
+
+    def test_generates_missing_backgrounds_once_and_caches_on_rerender(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        class RecordingImageGen(IImageGenStrategy):
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, int, int, Path]] = []
+
+            def generate_pose_sheet(
+                self,
+                prompt: str,
+                *,
+                poses: tuple[str, ...],
+                output_dir: Path,
+            ) -> CharacterRigManifest:
+                raise NotImplementedError
+
+            def generate_background(
+                self,
+                prompt: str,
+                *,
+                width: int = 2400,
+                height: int = 1350,
+                output_path: Path,
+            ) -> Path:
+                self.calls.append((prompt, width, height, output_path))
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.write_bytes(b"png")
+                return output_path
+
+        episode_ir = EpisodeIR(
+            episode_id="ep-bg",
+            title="BG Episode",
+            style_pack_id="editorial-pop",
+            acts=(
+                ActIR(
+                    act_number=1,
+                    title="Act One",
+                    scenes=(
+                        SceneIR(
+                            scene_id="sc1",
+                            shots=(
+                                ShotIR(
+                                    shot_id="s1",
+                                    duration_sec=2.0,
+                                    background_id="night_market",
+                                ),
+                                ShotIR(
+                                    shot_id="s2",
+                                    duration_sec=2.0,
+                                    background_id="night_market",
+                                ),
+                                ShotIR(
+                                    shot_id="s3",
+                                    duration_sec=1.0,
+                                    background_id="../unsafe",
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assets_dir = tmp_path / "assets"
+        image_gen = RecordingImageGen()
+        orchestrator = ParallelRenderOrchestrator(
+            tts=SilentWavTTSAdapter(),
+            lipsync=HeuristicLipSyncAdapter(),
+            renderer=FakeRenderBackend(),
+            image_gen=image_gen,
+            assets_dir=assets_dir,
+        )
+
+        orchestrator.render_episode(
+            _approved_context(episode_ir),
+            work_dir=tmp_path / "work1",
+            output_video_path=tmp_path / "ep1.mp4",
+        )
+        assert len(image_gen.calls) == 1
+        prompt, width, height, out_path = image_gen.calls[0]
+        assert "editorial-pop style" in prompt
+        assert "night market" in prompt
+        assert (width, height) == (1920, 1080)
+        assert out_path == assets_dir / "night_market.png"
+        assert out_path.is_file()
+
+        orchestrator.render_episode(
+            _approved_context(episode_ir),
+            work_dir=tmp_path / "work2",
+            output_video_path=tmp_path / "ep2.mp4",
+        )
+        assert len(image_gen.calls) == 1
+
+    def test_silent_shots_pad_master_audio_to_full_episode_duration(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        episode_ir = EpisodeIR(
+            episode_id="ep-pad",
+            title="Pad Episode",
+            style_pack_id="generic-pack",
+            acts=(
+                ActIR(
+                    act_number=1,
+                    title="Act One",
+                    scenes=(
+                        SceneIR(
+                            scene_id="sc1",
+                            shots=(
+                                ShotIR(
+                                    shot_id="silent-lead",
+                                    duration_sec=2.0,
+                                    background_id="bg1",
+                                ),
+                                ShotIR(
+                                    shot_id="spoken",
+                                    duration_sec=3.0,
+                                    background_id="bg1",
+                                    dialogue=(
+                                        DialogueLineIR(
+                                            speaker_id="narrator",
+                                            text="hello",
+                                            pose_id="hero",
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        work_dir = tmp_path / "work"
+        result = _orchestrator(FakeRenderBackend()).render_episode(
+            _approved_context(episode_ir),
+            work_dir=work_dir,
+            output_video_path=tmp_path / "episode.mp4",
+        )
+        spoken_frames = _read_wav_frames(work_dir / "audio" / "sc1_spoken_0.wav")
+        with wave.open(str(result.master_audio_path), "rb") as master_audio:
+            assert master_audio.getnframes() == 120000
+            frames = master_audio.readframes(120000)
+
+        lead_silence = b"\x00\x00" * 48000
+        assert frames[: len(lead_silence)] == lead_silence
+        assert frames[len(lead_silence) : len(lead_silence) + len(spoken_frames)] == spoken_frames

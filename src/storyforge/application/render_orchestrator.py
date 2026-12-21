@@ -12,6 +12,7 @@ from storyforge.application.story_pipeline import ICheckpointStore
 from storyforge.domain.errors import InvalidStateTransitionError, StudioPluginError
 from storyforge.domain.ir import EpisodeIR, SceneIR
 from storyforge.domain.protocols import (
+    IImageGenStrategy,
     ILipSyncEngine,
     IRenderBackend,
     ITTSProvider,
@@ -19,7 +20,7 @@ from storyforge.domain.protocols import (
     SynthesizedAudio,
 )
 
-_AudioJob = tuple[str, str, Path, str]
+_AudioJob = tuple[tuple[str, str] | None, str, str, Path, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,8 @@ class ParallelRenderOrchestrator:
         lipsync: ILipSyncEngine,
         renderer: IRenderBackend,
         checkpoint_store: ICheckpointStore | None = None,
+        image_gen: IImageGenStrategy | None = None,
+        assets_dir: Path | None = None,
         max_workers: int = 4,
         max_tts_concurrency: int = 8,
     ) -> None:
@@ -57,6 +60,8 @@ class ParallelRenderOrchestrator:
         self._lipsync = lipsync
         self._renderer = renderer
         self._checkpoint_store = checkpoint_store
+        self._image_gen = image_gen
+        self._assets_dir = assets_dir
         self._max_workers = max_workers
         self._max_tts_concurrency = max_tts_concurrency
         self._tts_semaphore = threading.BoundedSemaphore(max_tts_concurrency)
@@ -77,19 +82,22 @@ class ParallelRenderOrchestrator:
         episode_ir = context.episode_ir
         scenes = self._collect_scenes(episode_ir)
         try:
-            audio_results, total_visemes = self._synthesize_dialogue(
+            shot_audio, fallback_path, total_visemes = self._synthesize_dialogue(
                 scenes,
                 episode_ir.title,
                 work_dir,
             )
             master_audio_path = work_dir / "master_audio.wav"
-            self._concatenate_wavs(
-                tuple(audio.audio_path for audio in audio_results),
+            self._assemble_shot_aligned_wav(
+                scenes,
+                shot_audio,
+                fallback_path,
                 master_audio_path,
             )
             context.mark_voiced()
             self._save_checkpoint(context)
 
+            self._ensure_scene_backgrounds(scenes, episode_ir)
             chunk_results = self._render_chunks(scenes, work_dir)
             context.mark_rendered()
             self._save_checkpoint(context)
@@ -118,12 +126,42 @@ class ParallelRenderOrchestrator:
     def _collect_scenes(episode_ir: EpisodeIR) -> tuple[SceneIR, ...]:
         return tuple(scene for act in episode_ir.acts for scene in act.scenes)
 
+    def _ensure_scene_backgrounds(
+        self,
+        scenes: tuple[SceneIR, ...],
+        episode_ir: EpisodeIR,
+    ) -> None:
+        if self._image_gen is None or self._assets_dir is None:
+            return
+        self._assets_dir.mkdir(parents=True, exist_ok=True)
+        seen: set[str] = set()
+        for scene in scenes:
+            for shot in scene.shots:
+                bg_id = shot.background_id
+                if not bg_id.strip() or bg_id in seen:
+                    continue
+                if any(token in bg_id for token in ("/", "\\", "..")):
+                    continue
+                seen.add(bg_id)
+                target = self._assets_dir / f"{bg_id}.png"
+                if target.is_file():
+                    continue
+                self._image_gen.generate_background(
+                    prompt=(
+                        f"2D animated background scene, {episode_ir.style_pack_id} style, "
+                        f"{bg_id.replace('_', ' ')}, clean composition, no text"
+                    ),
+                    width=1920,
+                    height=1080,
+                    output_path=target,
+                )
+
     def _synthesize_dialogue(
         self,
         scenes: tuple[SceneIR, ...],
         episode_title: str,
         work_dir: Path,
-    ) -> tuple[tuple[SynthesizedAudio, ...], int]:
+    ) -> tuple[dict[tuple[str, str], list[Path]], Path | None, int]:
         audio_dir = work_dir / "audio"
         audio_dir.mkdir(parents=True, exist_ok=True)
         jobs: list[_AudioJob] = []
@@ -131,10 +169,19 @@ class ParallelRenderOrchestrator:
             for shot in scene.shots:
                 for index, line in enumerate(shot.dialogue):
                     output_path = audio_dir / f"{scene.scene_id}_{shot.shot_id}_{index}.wav"
-                    jobs.append((line.text, line.speaker_id, output_path, line.emotion))
+                    jobs.append(
+                        (
+                            (scene.scene_id, shot.shot_id),
+                            line.text,
+                            line.speaker_id,
+                            output_path,
+                            line.emotion,
+                        )
+                    )
         if not jobs:
             jobs.append(
                 (
+                    None,
                     episode_title,
                     "narrator",
                     audio_dir / "fallback_narration.wav",
@@ -144,10 +191,19 @@ class ParallelRenderOrchestrator:
         with ThreadPoolExecutor(max_workers=self._max_tts_concurrency) as executor:
             futures = [executor.submit(self._run_audio_job, job) for job in jobs]
             completed = tuple(future.result() for future in futures)
-        return tuple(item[0] for item in completed), sum(item[1] for item in completed)
+
+        shot_audio: dict[tuple[str, str], list[Path]] = {}
+        fallback_path: Path | None = None
+        for job, (audio, _visemes) in zip(jobs, completed, strict=True):
+            shot_key = job[0]
+            if shot_key is None:
+                fallback_path = audio.audio_path
+            else:
+                shot_audio.setdefault(shot_key, []).append(audio.audio_path)
+        return shot_audio, fallback_path, sum(item[1] for item in completed)
 
     def _run_audio_job(self, job: _AudioJob) -> tuple[SynthesizedAudio, int]:
-        text, voice_id, output_path, emotion = job
+        _shot_key, text, voice_id, output_path, emotion = job
         with self._tts_semaphore:
             audio = self._tts.synthesize_dialogue(
                 text,
@@ -158,27 +214,44 @@ class ParallelRenderOrchestrator:
             viseme_count = len(self._lipsync.extract_visemes(audio.audio_path))
         return audio, viseme_count
 
-    def _concatenate_wavs(
+    def _assemble_shot_aligned_wav(
         self,
-        audio_paths: tuple[Path, ...],
+        scenes: tuple[SceneIR, ...],
+        shot_audio: dict[tuple[str, str], list[Path]],
+        fallback_path: Path | None,
         output_path: Path,
     ) -> None:
-        if not audio_paths:
+        all_paths = (
+            [fallback_path]
+            if fallback_path is not None
+            else [
+                path
+                for scene in scenes
+                for shot in scene.shots
+                for path in shot_audio.get((scene.scene_id, shot.shot_id), ())
+            ]
+        )
+        if not all_paths:
             raise StudioPluginError(
                 "No synthesized WAV files available for master audio.",
                 provider=self._PROVIDER,
                 retryable=False,
             )
         try:
-            with wave.open(str(audio_paths[0]), "rb") as first_audio:
+            with wave.open(str(all_paths[0]), "rb") as first_audio:
                 sample_rate = first_audio.getframerate()
             output_path.parent.mkdir(parents=True, exist_ok=True)
             with wave.open(str(output_path), "wb") as master_audio:
                 master_audio.setnchannels(1)
                 master_audio.setsampwidth(2)
                 master_audio.setframerate(sample_rate)
-                for audio_path in audio_paths:
-                    self._append_pcm(master_audio, audio_path, sample_rate)
+                self._write_aligned_frames(
+                    master_audio,
+                    scenes,
+                    shot_audio,
+                    fallback_path,
+                    sample_rate,
+                )
         except (OSError, EOFError, wave.Error) as err:
             raise StudioPluginError(
                 f"Unable to concatenate synthesized WAV files: {err}",
@@ -186,8 +259,33 @@ class ParallelRenderOrchestrator:
                 retryable=False,
             ) from err
 
+    def _write_aligned_frames(
+        self,
+        master_audio: wave.Wave_write,
+        scenes: tuple[SceneIR, ...],
+        shot_audio: dict[tuple[str, str], list[Path]],
+        fallback_path: Path | None,
+        sample_rate: int,
+    ) -> None:
+        if fallback_path is not None:
+            written = self._append_pcm(master_audio, fallback_path, sample_rate)
+            total_duration = sum(shot.duration_sec for scene in scenes for shot in scene.shots)
+            pad_frames = round(total_duration * sample_rate) - written
+            if pad_frames > 0:
+                master_audio.writeframes(b"\x00\x00" * pad_frames)
+            return
+
+        for scene in scenes:
+            for shot in scene.shots:
+                written = 0
+                for audio_path in shot_audio.get((scene.scene_id, shot.shot_id), ()):
+                    written += self._append_pcm(master_audio, audio_path, sample_rate)
+                pad_frames = round(shot.duration_sec * sample_rate) - written
+                if pad_frames > 0:
+                    master_audio.writeframes(b"\x00\x00" * pad_frames)
+
     @staticmethod
-    def _append_pcm(master_audio: wave.Wave_write, audio_path: Path, sample_rate: int) -> None:
+    def _append_pcm(master_audio: wave.Wave_write, audio_path: Path, sample_rate: int) -> int:
         with wave.open(str(audio_path), "rb") as source:
             if (
                 source.getnchannels() != 1
@@ -199,7 +297,9 @@ class ParallelRenderOrchestrator:
                     provider=ParallelRenderOrchestrator._PROVIDER,
                     retryable=False,
                 )
-            master_audio.writeframes(source.readframes(source.getnframes()))
+            frame_count = source.getnframes()
+            master_audio.writeframes(source.readframes(frame_count))
+            return frame_count
 
     def _render_chunks(
         self,

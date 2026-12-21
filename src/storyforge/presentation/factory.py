@@ -19,7 +19,10 @@ from storyforge.infrastructure.anicraft_renderer import (
 from storyforge.infrastructure.checkpoint_store import SQLiteCheckpointCaretaker
 from storyforge.infrastructure.ffmpeg_renderer import PythonFFmpegRenderer
 from storyforge.infrastructure.frame_pipe import detect_best_video_codec
-from storyforge.infrastructure.image_adapters import ProceduralImageAdapter
+from storyforge.infrastructure.image_adapters import (
+    NanoBananaImageAdapter,
+    ProceduralImageAdapter,
+)
 from storyforge.infrastructure.lipsync_adapters import (
     HeuristicLipSyncAdapter,
     RhubarbLipSyncAdapter,
@@ -238,6 +241,13 @@ def create_live_facade(
         tts_model = os.getenv("STORYFORGE_TTS_MODEL")
         tts = GeminiTTSAdapter(model=tts_model) if tts_model else GeminiTTSAdapter()
         stack.callback(tts.close)
+        image_model = os.getenv("STORYFORGE_IMAGE_MODEL")
+        image_gen = (
+            NanoBananaImageAdapter(model=image_model)
+            if image_model
+            else NanoBananaImageAdapter()
+        )
+        stack.callback(image_gen.close)
         lipsync: ILipSyncEngine = (
             RhubarbLipSyncAdapter()
             if shutil.which("rhubarb") is not None
@@ -261,6 +271,8 @@ def create_live_facade(
             lipsync=lipsync,
             renderer=renderer,
             checkpoint_store=store,
+            image_gen=image_gen,
+            assets_dir=resolved_assets,
         )
         facade = StudioEngineFacade(
             story_pipeline=story_pipeline,
