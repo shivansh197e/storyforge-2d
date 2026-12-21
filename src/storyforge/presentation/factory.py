@@ -239,9 +239,10 @@ def _select_live_tts(stack: ExitStack) -> ITTSProvider:
 def _select_live_image_gen(llm_model: str | None, stack: ExitStack) -> IImageGenStrategy:
     image_provider = os.getenv("STORYFORGE_IMAGE_PROVIDER", "svg").strip().lower() or "svg"
     if image_provider == "svg":
+        svg_model = os.getenv("STORYFORGE_SVG_MODEL") or llm_model
         svg_gen = (
-            GeminiSvgBackgroundAdapter(model=llm_model)
-            if llm_model
+            GeminiSvgBackgroundAdapter(model=svg_model)
+            if svg_model
             else GeminiSvgBackgroundAdapter()
         )
         stack.callback(svg_gen.close)

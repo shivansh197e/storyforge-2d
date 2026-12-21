@@ -148,3 +148,35 @@ def test_create_live_facade_tts_provider_selection(
     monkeypatch.setenv("STORYFORGE_TTS_PROVIDER", "unknown-tts")
     with pytest.raises(ValueError, match="Unsupported TTS provider"):
         create_live_facade(tmp_path / "tts_bad", renderer_override=_NoopRenderer())
+
+
+def test_create_live_facade_svg_model_overrides_llm_model(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from storyforge.infrastructure.ai_proxy import CachingRetryLLMProxy
+    from storyforge.infrastructure.llm_adapters import GeminiLLMAdapter
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("STORYFORGE_LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("STORYFORGE_LLM_MODEL", "llm-primary-model")
+    monkeypatch.setenv("STORYFORGE_SVG_MODEL", "svg-dedicated-model")
+    monkeypatch.delenv("STORYFORGE_IMAGE_PROVIDER", raising=False)
+    monkeypatch.setattr(factory.shutil, "which", lambda _name: None)
+
+    facade, closer = create_live_facade(
+        tmp_path / "svg_override",
+        renderer_override=_NoopRenderer(),
+    )
+    llm_proxy = facade._story_pipeline._llm
+    image_gen = facade._render_orchestrator._image_gen
+    try:
+        assert isinstance(llm_proxy, CachingRetryLLMProxy)
+        assert isinstance(llm_proxy._inner, GeminiLLMAdapter)
+        assert llm_proxy._inner._model == "llm-primary-model"
+        assert isinstance(image_gen, GeminiSvgBackgroundAdapter)
+        assert image_gen._model == "svg-dedicated-model"
+    finally:
+        closer.close()
+    assert image_gen._client is None
